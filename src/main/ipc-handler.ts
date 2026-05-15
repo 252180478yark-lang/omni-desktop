@@ -34,6 +34,8 @@ import { getSessionManager } from './session-manager'
 import { onHumanGateNew } from './redis-subscriber'
 import { getSettings, updateSettings } from './settings-store'
 import { detectClaudeCli } from './claude-cli-detector'
+import { applyAutostart } from './autostart'
+import { registerGlobalShortcut } from './shortcut'
 
 function pushToAllRenderers(event: RendererPushEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -301,7 +303,14 @@ export function registerIpcHandlers(): void {
 
   // settings:get / update
   ipcMain.handle(IPC_GET_SETTINGS, async () => getSettings())
-  ipcMain.handle(IPC_UPDATE_SETTINGS, async (_e, patch: Partial<AppSettings>) => updateSettings(patch))
+  ipcMain.handle(IPC_UPDATE_SETTINGS, async (_e, patch: Partial<AppSettings>) => {
+    const newSettings = updateSettings(patch)
+    if ('autoStart' in patch) applyAutostart()
+    if ('globalShortcut' in patch) {
+      registerGlobalShortcut(() => BrowserWindow.getAllWindows()[0] || null)
+    }
+    return newSettings
+  })
 
   // system:detect_claude
   ipcMain.handle(IPC_DETECT_CLAUDE, async () => {

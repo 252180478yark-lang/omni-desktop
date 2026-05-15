@@ -10,6 +10,9 @@ let _quitting = false
 export function setQuitting(v: boolean): void { _quitting = v }
 
 export function createMainWindow(): BrowserWindow {
+  const appRoot = app.getAppPath()
+  const preloadPath = path.join(appRoot, 'dist-preload', 'preload', 'preload.js')
+
   const win = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -19,7 +22,7 @@ export function createMainWindow(): BrowserWindow {
     backgroundColor: '#ffffff',
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, '../preload/preload.js'),
+      preload: preloadPath,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -39,7 +42,10 @@ export function createMainWindow(): BrowserWindow {
     win.loadURL(RENDERER_DEV_URL)
     win.webContents.openDevTools({ mode: 'detach' })
   } else {
-    win.loadFile(path.join(__dirname, '../renderer/index.html'))
+    const indexPath = path.join(appRoot, 'dist-renderer', 'index.html')
+    win.loadFile(indexPath)
+    // 生产模式临时开 devtools 让老板看 renderer console 错，验证 OK 后下版删
+    win.webContents.openDevTools({ mode: 'detach' })
   }
 
   return win

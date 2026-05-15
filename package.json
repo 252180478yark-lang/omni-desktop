@@ -2,7 +2,7 @@
   "name": "omni-desktop",
   "version": "0.1.0",
   "description": "omni agent chat desktop app (Electron + Gemini-style UI)",
-  "main": "dist-main/main.js",
+  "main": "dist-main/main/main.js",
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"npm:dev:renderer\" \"wait-on tcp:5173 && npm:dev:main\"",
@@ -29,7 +29,6 @@
   "license": "MIT",
   "dependencies": {
     "clsx": "^2.1.1",
-    "electron": "^33.4.11",
     "electron-store": "^8.2.0",
     "ioredis": "^5.10.1",
     "lucide-react": "^0.460.0",
@@ -42,6 +41,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.60.0",
+    "electron": "^33.4.11",
     "@tailwindcss/typography": "^0.5.19",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^25.8.0",

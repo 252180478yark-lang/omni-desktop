@@ -19,7 +19,49 @@
     "test:e2e": "playwright test",
     "lint": "eslint src --ext .ts,.tsx"
   },
-  "keywords": ["omni", "agent", "claude", "electron"],
+  "keywords": [
+    "omni",
+    "agent",
+    "claude",
+    "electron"
+  ],
   "author": "252180478yark",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "clsx": "^2.1.1",
+    "electron": "^33.4.11",
+    "electron-store": "^10.1.0",
+    "ioredis": "^5.10.1",
+    "lucide-react": "^0.460.0",
+    "pg": "^8.20.0",
+    "react": "^19.2.6",
+    "react-dom": "^19.2.6",
+    "react-markdown": "^9.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwind-merge": "^3.6.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "@tailwindcss/typography": "^0.5.19",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^25.8.0",
+    "@types/pg": "^8.20.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@typescript-eslint/eslint-plugin": "^8.59.3",
+    "@typescript-eslint/parser": "^8.59.3",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "^10.5.0",
+    "concurrently": "^9.2.1",
+    "electron-builder": "^25.1.8",
+    "eslint": "^10.3.0",
+    "happy-dom": "^20.9.0",
+    "postcss": "^8.5.14",
+    "tailwindcss": "^3.4.19",
+    "tsx": "^4.22.0",
+    "typescript": "^5.9.3",
+    "vite": "^5.4.21",
+    "vitest": "^4.1.6",
+    "wait-on": "^9.0.10"
+  }
 }

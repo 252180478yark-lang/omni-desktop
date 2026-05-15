@@ -5,6 +5,10 @@ import path from 'node:path'
 const isDev = !app.isPackaged
 const RENDERER_DEV_URL = 'http://localhost:5173'
 
+let _quitting = false
+
+export function setQuitting(v: boolean): void { _quitting = v }
+
 export function createMainWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
@@ -23,6 +27,13 @@ export function createMainWindow(): BrowserWindow {
   })
 
   win.once('ready-to-show', () => win.show())
+
+  win.on('close', (e) => {
+    if (!_quitting) {
+      e.preventDefault()
+      win.hide()
+    }
+  })
 
   if (isDev) {
     win.loadURL(RENDERER_DEV_URL)

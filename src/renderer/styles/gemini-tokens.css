@@ -1,0 +1,48 @@
+/* Gemini 风设计 token - 用 CSS variables 方便 dark mode 切换 */
+:root {
+  --gemini-bg: 255 255 255;
+  --gemini-bg-soft: 248 250 252;
+  --gemini-text: 15 23 42;
+  --gemini-text-soft: 100 116 139;
+  --gemini-text-weak: 148 163 184;
+  --gemini-border: 226 232 240;
+  --gemini-accent-from: 99 102 241;
+  --gemini-accent-to: 168 85 247;
+  --gemini-card-bg: 255 255 255;
+  --gemini-card-border: 226 232 240;
+  --gemini-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1);
+}
+
+.dark {
+  --gemini-bg: 15 23 42;
+  --gemini-bg-soft: 30 41 59;
+  --gemini-text: 241 245 249;
+  --gemini-text-soft: 148 163 184;
+  --gemini-text-weak: 100 116 139;
+  --gemini-border: 51 65 85;
+  --gemini-accent-from: 129 140 248;
+  --gemini-accent-to: 196 181 253;
+  --gemini-card-bg: 30 41 59;
+  --gemini-card-border: 51 65 85;
+  --gemini-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.4);
+}
+
+.bg-gemini { background-color: rgb(var(--gemini-bg)); }
+.bg-gemini-soft { background-color: rgb(var(--gemini-bg-soft)); }
+.text-gemini { color: rgb(var(--gemini-text)); }
+.text-gemini-soft { color: rgb(var(--gemini-text-soft)); }
+.text-gemini-weak { color: rgb(var(--gemini-text-weak)); }
+.border-gemini { border-color: rgb(var(--gemini-border)); }
+.bg-gemini-card { background-color: rgb(var(--gemini-card-bg)); }
+.shadow-gemini { box-shadow: var(--gemini-shadow); }
+
+.text-gemini-gradient {
+  background: linear-gradient(135deg, rgb(var(--gemini-accent-from)), rgb(var(--gemini-accent-to)));
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+
+.bg-gemini-gradient {
+  background: linear-gradient(135deg, rgb(var(--gemini-accent-from)), rgb(var(--gemini-accent-to)));
+}

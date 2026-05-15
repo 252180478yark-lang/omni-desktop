@@ -1,5 +1,31 @@
-/* tailwind directives in next task */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import './gemini-tokens.css';
+
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: white;
+  color: #0f172a;
+}
+
+.dark body {
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+/* 平滑滚动 */
+* {
+  scroll-behavior: smooth;
+}
+
+/* 选中文字色 */
+::selection {
+  background: #c7d2fe;
+}
+
+.dark ::selection {
+  background: #312e81;
 }

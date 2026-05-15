@@ -30,7 +30,7 @@
   "dependencies": {
     "clsx": "^2.1.1",
     "electron": "^33.4.11",
-    "electron-store": "^10.1.0",
+    "electron-store": "^8.2.0",
     "ioredis": "^5.10.1",
     "lucide-react": "^0.460.0",
     "pg": "^8.20.0",

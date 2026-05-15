@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-main/
+dist-preload/
+dist-renderer/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+release/
+out/

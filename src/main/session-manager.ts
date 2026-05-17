@@ -6,6 +6,8 @@ export interface ActiveSession {
   id: string
   claudeSessionId: string | null
   mcpConfigPath: string
+  // 跨项目 cwd: claude.cmd 在哪个目录跑; null = 回退到 process.cwd()
+  projectDir: string | null
   runner: ClaudeRunner | null
   lastActiveAt: number
   ttlTimer: ReturnType<typeof setTimeout> | null
@@ -34,7 +36,7 @@ export class SessionManager extends EventEmitter {
     return Date.now() * 1000 + (this._tick++)
   }
 
-  open(id: string, spawn: { mcpConfigPath: string }): ActiveSession {
+  open(id: string, spawn: { mcpConfigPath: string; projectDir?: string | null }): ActiveSession {
     if (this.sessions.has(id)) {
       this.touch(id)
       return this.sessions.get(id)!
@@ -48,6 +50,7 @@ export class SessionManager extends EventEmitter {
       id,
       claudeSessionId: null,
       mcpConfigPath: spawn.mcpConfigPath,
+      projectDir: spawn.projectDir ?? null,
       runner: null,
       lastActiveAt: this.now(),
       ttlTimer: null,
@@ -68,6 +71,7 @@ export class SessionManager extends EventEmitter {
       mcpConfigPath: sess.mcpConfigPath,
       resumeSessionId: sess.claudeSessionId || undefined,
       allowedTools,
+      cwd: sess.projectDir || undefined,
     }
     const runner = startClaudeRunner(opts)
     sess.runner = runner

@@ -152,7 +152,7 @@ export function registerIpcHandlers(): void {
   // sessions:list
   ipcMain.handle(IPC_LIST_SESSIONS, async (_e, _arg: IpcListSessionsArg) => {
     const r = await pool.query(
-      `SELECT id, claude_session_id, title, sku_id, last_message_preview, message_count, status, created_at, updated_at
+      `SELECT id, claude_session_id, title, sku_id, project_dir, last_message_preview, message_count, status, created_at, updated_at
          FROM mcp.agent_sessions
         WHERE status != 'deleted'
         ORDER BY updated_at DESC
@@ -165,9 +165,9 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CREATE_SESSION, async (_e, arg: IpcCreateSessionArg) => {
     const claudeSessionId = crypto.randomUUID()
     const r = await pool.query(
-      `INSERT INTO mcp.agent_sessions (claude_session_id, title, sku_id)
-       VALUES ($1, $2, $3) RETURNING *`,
-      [claudeSessionId, arg.title || '新对话', arg.sku_id || null],
+      `INSERT INTO mcp.agent_sessions (claude_session_id, title, sku_id, project_dir)
+       VALUES ($1, $2, $3, $4) RETURNING *`,
+      [claudeSessionId, arg.title || '新对话', arg.sku_id || null, arg.project_dir || null],
     )
     return r.rows[0]
   })
@@ -191,10 +191,11 @@ export function registerIpcHandlers(): void {
       `UPDATE mcp.agent_sessions
           SET title = COALESCE($2, title),
               sku_id = COALESCE($3, sku_id),
+              project_dir = COALESCE($4, project_dir),
               updated_at = NOW()
         WHERE id = $1
         RETURNING *`,
-      [arg.id, arg.title || null, arg.sku_id || null],
+      [arg.id, arg.title || null, arg.sku_id || null, arg.project_dir || null],
     )
     if (r.rowCount === 0) throw new Error('not_found')
     return r.rows[0]
@@ -204,18 +205,20 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_OPEN_SESSION, async (_e, arg: IpcOpenSessionArg) => {
     const r = await pool.query<{
       id: string; claude_session_id: string; title: string; sku_id: string | null
+      project_dir: string | null
       status: string; created_at: Date; updated_at: Date; message_count: number; last_message_preview: string | null
     }>(
-      `SELECT id, claude_session_id, title, sku_id, status, created_at, updated_at, message_count, last_message_preview
+      `SELECT id, claude_session_id, title, sku_id, project_dir, status, created_at, updated_at, message_count, last_message_preview
          FROM mcp.agent_sessions WHERE id = $1`,
       [arg.id],
     )
     if (r.rowCount === 0) throw new Error('session_not_found')
     const row = r.rows[0]
     const mcpConfigPath = await writeTempMcpConfig(arg.id)
-    const sess = mgr.open(arg.id, { mcpConfigPath })
+    const sess = mgr.open(arg.id, { mcpConfigPath, projectDir: row.project_dir })
     sess.claudeSessionId = row.claude_session_id
-    const projectDir = process.env.OMNI_PROJECT_DIR || process.cwd()
+    // history jsonl 路径: 优先用 session 自己的 project_dir, 没有时回退老兼容逻辑
+    const projectDir = row.project_dir || process.env.OMNI_PROJECT_DIR || process.cwd()
     const sessionsDir = path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(projectDir))
     const jsonlPath = path.join(sessionsDir, `${row.claude_session_id}.jsonl`)
     const history = await readSessionHistory(jsonlPath)
@@ -224,6 +227,7 @@ export function registerIpcHandlers(): void {
       claude_session_id: row.claude_session_id,
       title: row.title,
       sku_id: row.sku_id,
+      project_dir: row.project_dir,
       last_message_preview: row.last_message_preview,
       message_count: row.message_count,
       status: row.status as 'active' | 'archived' | 'deleted',

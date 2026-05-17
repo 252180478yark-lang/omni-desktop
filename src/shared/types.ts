@@ -74,6 +74,9 @@ export interface SessionState {
   claude_session_id: string   // Claude Code 自己的 session uuid
   title: string
   sku_id: string | null
+  // 跨项目: omni-desktop session_manager.spawn() 拿来作 cwd 传给 claude.cmd
+  // null 时回退到 process.env.OMNI_PROJECT_DIR || process.cwd() (W5-C 兼容)
+  project_dir: string | null
   last_message_preview: string | null
   message_count: number
   status: 'active' | 'archived' | 'deleted'
@@ -101,10 +104,10 @@ export type WsServerMessage =
 // === W5-C 新增：IPC 消息（替代 W5-B 的 WsClientMessage / WsServerMessage）===
 // Renderer → Main (request/response via ipcMain.handle)
 export interface IpcListSessionsArg {}
-export interface IpcCreateSessionArg { title?: string; sku_id?: string }
+export interface IpcCreateSessionArg { title?: string; sku_id?: string; project_dir?: string }
 export interface IpcGetSessionArg { id: string }
 export interface IpcDeleteSessionArg { id: string }
-export interface IpcUpdateSessionArg { id: string; title?: string; sku_id?: string }
+export interface IpcUpdateSessionArg { id: string; title?: string; sku_id?: string; project_dir?: string }
 export interface IpcOpenSessionArg { id: string }
 export interface IpcSendPromptArg { session_id: string; prompt: string; attachments?: ChatAttachment[] }
 export interface IpcCancelArg { session_id: string }

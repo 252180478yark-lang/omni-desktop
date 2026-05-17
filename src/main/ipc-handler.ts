@@ -36,7 +36,7 @@ import { getSettings, updateSettings } from './settings-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { applyAutostart } from './autostart'
 import { registerGlobalShortcut } from './shortcut'
-import type { ClaudeRunner } from './claude-runner'
+import type { ClaudeRunner, UsageLimitInfo } from './claude-runner'
 
 type PushSubscriber = (event: RendererPushEvent) => void
 const _externalSubscribers = new Set<PushSubscriber>()
@@ -91,6 +91,36 @@ export function streamRunnerToAll(runner: ClaudeRunner, sessionId: string): void
     broadcastEvent({
       kind: 'error', session_id: sessionId, error: 'runner_error', detail: err.message,
     })
+  })
+  // W7 切片 3: 撞 usage limit 时落库 + 广播 (老板手机弹"定时续跑"按钮)
+  runner.on('usage_limit', (info: UsageLimitInfo) => {
+    const mgr = getSessionManager()
+    const sess = mgr.get(sessionId)
+    const claudeSessionId = sess?.claudeSessionId
+    if (!claudeSessionId) {
+      // 罕见: usage_limit 出现在 claude 输出第一句 system message 之前 (没拿到 cli session uuid)
+      // eslint-disable-next-line no-console
+      console.warn(`[usage_limit ${sessionId}] no claudeSessionId yet, skip insert`)
+      return
+    }
+    getPgPool().query(
+      `INSERT INTO orch.paused_sessions (session_id, claude_session_id, retry_at_hint, stderr_excerpt)
+       VALUES ($1, $2, $3, $4) RETURNING id`,
+      [sessionId, claudeSessionId, info.retry_at_hint, info.excerpt],
+    )
+      .then((r) => {
+        const pausedId = r.rows[0]?.id as string
+        broadcastEvent({
+          kind: 'usage_limit',
+          session_id: sessionId,
+          retry_at_hint: info.retry_at_hint,
+          paused_session_id: pausedId,
+        })
+      })
+      .catch((err) => {
+        // eslint-disable-next-line no-console
+        console.error(`[usage_limit ${sessionId}] paused_sessions insert failed:`, (err as Error).message)
+      })
   })
 }
 

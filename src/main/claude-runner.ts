@@ -13,6 +13,19 @@ export interface SpawnOptions {
   maxTurns?: number
 }
 
+/**
+ * W7 切片 3: claude code CLI 撞 Max 5h usage limit 时 stderr 输出类似
+ * "Claude AI usage limit reached. Please try again at 3:00 PM" 的 message;
+ * 抓取里面的"几点继续"提示给老板手机弹窗+定时按钮.
+ * 没解析到具体时间时 retry_at_hint = null (老板手动选时间).
+ */
+export interface UsageLimitInfo {
+  retry_at_hint: string | null
+  excerpt: string
+}
+
+const USAGE_LIMIT_RE = /Claude\s+AI\s+usage\s+limit\s+reached.*?(?:try\s+again\s+at\s+)?([\d:]+\s*[APap][Mm]?)?/i
+
 export function buildSpawnArgs(opts: SpawnOptions): string[] {
   const args = [
     '-p', opts.prompt,
@@ -93,7 +106,18 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
     }
   })()
 
-  proc.stderr.on('data', (d: Buffer) => emitter.emit('stderr', d.toString('utf8')))
+  proc.stderr.on('data', (d: Buffer) => {
+    const text = d.toString('utf8')
+    emitter.emit('stderr', text)
+    const m = USAGE_LIMIT_RE.exec(text)
+    if (m) {
+      const info: UsageLimitInfo = {
+        retry_at_hint: m[1] || null,
+        excerpt: text.slice(0, 500),
+      }
+      emitter.emit('usage_limit', info)
+    }
+  })
   proc.on('exit', (code: number | null) => emitter.emit('exit', code))
   proc.on('error', (err: Error) => emitter.emit('error', err))
 

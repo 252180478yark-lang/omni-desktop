@@ -121,6 +121,8 @@ export type RendererPushEvent =
   | { kind: 'task_done'; session_id: string; duration_ms: number; total_cost_usd: number; tokens: { input: number; output: number } }
   | { kind: 'error'; session_id?: string; error: string; detail?: string }
   | { kind: 'human_gate_new'; session_id: string; gate: { short_id: string; summary: string; tool_name: string } }
+  // W7 切片 3: claude 撞 Max usage limit
+  | { kind: 'usage_limit'; session_id: string; retry_at_hint: string | null; paused_session_id: string }
 
 // === W5-C settings ===
 export interface AppSettings {

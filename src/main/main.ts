@@ -9,6 +9,7 @@ import { registerGlobalShortcut, unregisterAllShortcuts } from './shortcut'
 import { applyAutostart } from './autostart'
 import { ensureOrchToken, getSettings } from './settings-store'
 import { startHttpServer, stopHttpServer } from './http-server'
+import { startResumeScheduler, stopResumeScheduler } from './resume-scheduler'
 
 // 单实例 lock
 const gotLock = app.requestSingleInstanceLock()
@@ -42,6 +43,9 @@ if (!gotLock) {
       console.log(`[orch] http://0.0.0.0:${handle.port} (token in settings.orchToken)`)
     }
 
+    // W7 切片 3: 60s 扫 orch.v_resumes_due 到点 spawn claude --resume
+    startResumeScheduler()
+
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
     })
@@ -56,6 +60,7 @@ if (!gotLock) {
     setQuitting(true)
     destroyTray()
     unregisterAllShortcuts()
+    stopResumeScheduler()
     await stopHttpServer()
     await stopRedisSubscriber()
     await endPgPool()

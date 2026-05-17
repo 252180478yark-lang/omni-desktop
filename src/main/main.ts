@@ -7,6 +7,8 @@ import { endPgPool } from './pg-client'
 import { createTray, destroyTray } from './tray'
 import { registerGlobalShortcut, unregisterAllShortcuts } from './shortcut'
 import { applyAutostart } from './autostart'
+import { ensureOrchToken, getSettings } from './settings-store'
+import { startHttpServer, stopHttpServer } from './http-server'
 
 // 单实例 lock
 const gotLock = app.requestSingleInstanceLock()
@@ -23,13 +25,22 @@ if (!gotLock) {
     }
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     registerIpcHandlers()
     startRedisSubscriber()
     createMainWindow()
     createTray(() => BrowserWindow.getAllWindows()[0] || null)
     registerGlobalShortcut(() => BrowserWindow.getAllWindows()[0] || null)
     applyAutostart()
+
+    // W7 切片 2: 起 HTTP/WS server 让手机/Mac 通过 cloudflared 远程调
+    const token = ensureOrchToken()
+    const port = getSettings().orchPort
+    const handle = await startHttpServer(port, token)
+    if (handle) {
+      // eslint-disable-next-line no-console
+      console.log(`[orch] http://0.0.0.0:${handle.port} (token in settings.orchToken)`)
+    }
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
@@ -45,6 +56,7 @@ if (!gotLock) {
     setQuitting(true)
     destroyTray()
     unregisterAllShortcuts()
+    await stopHttpServer()
     await stopRedisSubscriber()
     await endPgPool()
   })

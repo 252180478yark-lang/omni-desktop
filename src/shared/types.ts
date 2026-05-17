@@ -132,4 +132,9 @@ export interface AppSettings {
   omniPgUrl: string
   omniRedisUrl: string
   username: string
+  // === W7 切片 2: 主机外远程访问 (手机/Mac 通过 cloudflared 调) ===
+  orchPort: number
+  // null 时 main.ts 启动期 crypto.randomBytes 自动生成 + 持久化
+  // 老板通过 settings UI 看到 token 复制到手机端配置
+  orchToken: string | null
 }

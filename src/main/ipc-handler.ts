@@ -36,13 +36,62 @@ import { getSettings, updateSettings } from './settings-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { applyAutostart } from './autostart'
 import { registerGlobalShortcut } from './shortcut'
+import type { ClaudeRunner } from './claude-runner'
 
-function pushToAllRenderers(event: RendererPushEvent): void {
+type PushSubscriber = (event: RendererPushEvent) => void
+const _externalSubscribers = new Set<PushSubscriber>()
+
+/**
+ * W7 切片 2: 让 http-server.ts (远程手机/Mac) 也能收到跟 BrowserWindow 一样
+ * 的 push event (chunk/task_done/error/human_gate_new). 返回 unsubscribe.
+ */
+export function subscribePush(cb: PushSubscriber): () => void {
+  _externalSubscribers.add(cb)
+  return () => _externalSubscribers.delete(cb)
+}
+
+function broadcastEvent(event: RendererPushEvent): void {
   for (const win of BrowserWindow.getAllWindows()) {
     try {
       win.webContents.send(IPC_PUSH_EVENT, event)
     } catch { /* swallow */ }
   }
+  for (const sub of _externalSubscribers) {
+    try { sub(event) } catch { /* swallow */ }
+  }
+}
+
+/**
+ * W7 切片 2 抽出: claude runner 流式输出统一广播到所有订阅者
+ * (BrowserWindow + http-server ws clients). IPC_SEND_PROMPT 和 future
+ * http-server 的 POST /sessions/:id/prompt 共用.
+ */
+export function streamRunnerToAll(runner: ClaudeRunner, sessionId: string): void {
+  runner.on('chunk', (chunk: ClaudeStreamChunk) => {
+    const msgs = chunkToMessages(chunk)
+    for (const m of msgs) {
+      broadcastEvent({ kind: 'chunk', session_id: sessionId, message: m })
+    }
+    if (chunk.type === 'result') {
+      const usage = chunk.message?.usage
+      broadcastEvent({
+        kind: 'task_done', session_id: sessionId,
+        duration_ms: chunk.duration_ms || 0,
+        total_cost_usd: chunk.total_cost_usd || 0,
+        tokens: { input: usage?.input_tokens || 0, output: usage?.output_tokens || 0 },
+      })
+      updateSessionStats(sessionId, chunk).catch(() => undefined)
+    }
+  })
+  runner.on('stderr', (data: string) => {
+    // eslint-disable-next-line no-console
+    console.error(`[claude-stderr ${sessionId}]`, data)
+  })
+  runner.on('error', (err: Error) => {
+    broadcastEvent({
+      kind: 'error', session_id: sessionId, error: 'runner_error', detail: err.message,
+    })
+  })
 }
 
 function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
@@ -142,7 +191,7 @@ export function registerIpcHandlers(): void {
 
   // Redis pub/sub → push to renderers
   onHumanGateNew((gate) => {
-    pushToAllRenderers({
+    broadcastEvent({
       kind: 'human_gate_new',
       session_id: '',
       gate,
@@ -241,32 +290,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_SEND_PROMPT, async (_e, arg: IpcSendPromptArg) => {
     if (!mgr.has(arg.session_id)) throw new Error('session_not_open')
     const runner = mgr.spawn(arg.session_id, arg.prompt)
-    runner.on('chunk', (chunk: ClaudeStreamChunk) => {
-      const msgs = chunkToMessages(chunk)
-      for (const m of msgs) {
-        pushToAllRenderers({ kind: 'chunk', session_id: arg.session_id, message: m })
-      }
-      if (chunk.type === 'result') {
-        const usage = chunk.message?.usage
-        pushToAllRenderers({
-          kind: 'task_done',
-          session_id: arg.session_id,
-          duration_ms: chunk.duration_ms || 0,
-          total_cost_usd: chunk.total_cost_usd || 0,
-          tokens: { input: usage?.input_tokens || 0, output: usage?.output_tokens || 0 },
-        })
-        updateSessionStats(arg.session_id, chunk).catch(() => undefined)
-      }
-    })
-    runner.on('stderr', (data: string) => {
-      // eslint-disable-next-line no-console
-      console.error(`[claude-stderr ${arg.session_id}]`, data)
-    })
-    runner.on('error', (err: Error) => {
-      pushToAllRenderers({
-        kind: 'error', session_id: arg.session_id, error: 'runner_error', detail: err.message,
-      })
-    })
+    streamRunnerToAll(runner, arg.session_id)
     return { ok: true }
   })
 

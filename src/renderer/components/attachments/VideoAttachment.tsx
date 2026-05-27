@@ -1,40 +1,99 @@
-'use client'
-import { useState } from 'react'
-import { Play } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Maximize2, VideoOff } from 'lucide-react'
+import { cn } from '@/lib/cn'
 
-interface Props { url: string; poster?: string }
-export function VideoAttachment({ url, poster }: Props) {
-  const [playing, setPlaying] = useState(false)
+interface Props {
+  url: string
+  thumbnail_url?: string
+  /** @deprecated 兼容旧 ToolResultCard 的 poster 参数 (切片 4 之前的 API). 新代码用 thumbnail_url. */
+  poster?: string
+  label?: string
+}
 
-  if (!playing) {
+/**
+ * 切片 4: HTML5 video inline 内嵌 player.
+ *
+ * - 直接 <video controls> 不用第三方库
+ * - max-w-md / aspect-video / rounded-claude-md / border claude-border
+ * - preload="metadata" 节流, 不预加载全部数据
+ * - poster 用 thumbnail_url
+ * - 左上角 expand icon → 调用 HTML5 fullscreen API 全屏播放
+ * - label 显示在视频上方 (若有)
+ * - 加载失败显示 broken icon
+ */
+export function VideoAttachment({ url, thumbnail_url, poster, label }: Props) {
+  const posterSrc = thumbnail_url || poster
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const [broken, setBroken] = useState(false)
+
+  const requestFullscreen = () => {
+    const el = videoRef.current
+    if (!el) return
+    // HTML5 / webkit / ms 兼容
+    const req =
+      el.requestFullscreen ||
+      (el as unknown as { webkitRequestFullscreen?: () => Promise<void> }).webkitRequestFullscreen ||
+      (el as unknown as { msRequestFullscreen?: () => Promise<void> }).msRequestFullscreen
+    if (req) {
+      try { req.call(el) } catch (e) { console.warn('[VideoAttachment] fullscreen failed', e) }
+    }
+  }
+
+  if (broken) {
     return (
-      <button
-        onClick={() => setPlaying(true)}
-        className="relative max-w-[320px] rounded-lg border border-gray-200 overflow-hidden group"
-      >
-        {poster ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={poster} alt="video thumbnail" className="w-full h-auto" loading="lazy" />
-        ) : (
-          <div className="w-[320px] h-[180px] bg-gray-200 flex items-center justify-center">
-            <Play className="w-12 h-12 text-gray-400" />
-          </div>
+      <div
+        className={cn(
+          'inline-flex items-center gap-2 px-3 py-2',
+          'rounded-claude-md max-w-md',
+          'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+          'border border-claude-border dark:border-claude-borderDark',
+          'text-xs text-claude-error',
         )}
-        <div className="absolute inset-0 flex items-center justify-center bg-black/30 group-hover:bg-black/40 transition-colors">
-          <div className="w-14 h-14 rounded-full bg-white/90 flex items-center justify-center">
-            <Play className="w-6 h-6 text-violet-600 ml-1" />
-          </div>
-        </div>
-      </button>
+        title={url}
+      >
+        <VideoOff className="w-4 h-4 shrink-0" />
+        <span className="truncate">{label ? `视频加载失败: ${label}` : '视频加载失败'}</span>
+      </div>
     )
   }
+
   return (
-    <video
-      autoPlay
-      controls
-      src={url}
-      className="max-w-[320px] rounded-lg border border-gray-200"
-      preload="metadata"
-    />
+    <div
+      className={cn(
+        'relative max-w-md w-full',
+        'rounded-claude-md overflow-hidden',
+        'border border-claude-border dark:border-claude-borderDark',
+        'bg-claude-card dark:bg-claude-cardDark',
+      )}
+    >
+      {label && (
+        <div className="px-3 py-1.5 text-xs text-claude-textSoft dark:text-claude-textSoftDark border-b border-claude-borderSoft dark:border-claude-borderSoftDark truncate">
+          {label}
+        </div>
+      )}
+      <video
+        ref={videoRef}
+        src={url}
+        poster={posterSrc}
+        controls
+        preload="metadata"
+        onError={() => setBroken(true)}
+        className="w-full aspect-video bg-black object-contain block"
+      />
+      <button
+        type="button"
+        onClick={requestFullscreen}
+        aria-label="全屏播放"
+        className={cn(
+          'absolute top-2 left-2 w-7 h-7 rounded-full',
+          'flex items-center justify-center',
+          'bg-black/45 hover:bg-black/65 text-white',
+          'transition-colors',
+        )}
+        style={{ top: label ? '2.5rem' : '0.5rem' }}
+      >
+        <Maximize2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
   )
 }

@@ -7,9 +7,22 @@ import { endPgPool } from './pg-client'
 import { createTray, destroyTray } from './tray'
 import { registerGlobalShortcut, unregisterAllShortcuts } from './shortcut'
 import { applyAutostart } from './autostart'
-import { ensureOrchToken, getSettings } from './settings-store'
+import { ensureOrchToken, getSettings, updateSettings } from './settings-store'
+import { URL } from 'node:url'
+import * as path from 'node:path'
 import { startHttpServer, stopHttpServer } from './http-server'
 import { startResumeScheduler, stopResumeScheduler } from './resume-scheduler'
+import { initBrowserViewManager } from './browser-view-manager'
+import { restoreTabs } from './tab-store'
+import { detectClaudeCli } from './claude-cli-detector'
+
+// dev 模式用独立 userData 目录, 避免跟装好的 release 抢单实例 lock 互掐.
+// app.isPackaged === false 时挪去 omni-desktop-dev/ 子目录, settings.json / Cache /
+// SingletonLock 全部独立, 老板装的 omni release 可继续跑.
+if (!app.isPackaged) {
+  const devUserData = path.join(app.getPath('userData') + '-dev')
+  app.setPath('userData', devUserData)
+}
 
 // 单实例 lock
 const gotLock = app.requestSingleInstanceLock()
@@ -27,9 +40,54 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    // === Settings migration: 旧版 0.1.0/0.1.1/0.1.2 默认 omniPgUrl 用错密码 'omni_pass' ===
+    // 跟主仓库 .env 真实密码 'changeme_in_production' 不一致, pg-client 连不上 PG;
+    // 老用户的 electron-store settings.json 已存了错密码, 必须代码自动改
+    const currentPgUrl = getSettings().omniPgUrl
+    if (currentPgUrl && currentPgUrl.includes(':omni_pass@')) {
+      const fixed = currentPgUrl.replace(':omni_pass@', ':changeme_in_production@')
+      updateSettings({ omniPgUrl: fixed })
+      // eslint-disable-next-line no-console
+      console.log('[settings] auto-migrated omniPgUrl: omni_pass → changeme_in_production')
+    }
+
+    // 解析 settings.omniPgUrl 写到 process.env, pg-client lazy init 时读
+    try {
+      const url = new URL(getSettings().omniPgUrl)
+      process.env.PGHOST = url.hostname
+      process.env.PGPORT = url.port || '5432'
+      process.env.PGUSER = decodeURIComponent(url.username)
+      process.env.PGPASSWORD = decodeURIComponent(url.password)
+      process.env.PGDATABASE = url.pathname.replace(/^\//, '')
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn('[pg] failed to parse omniPgUrl, pg-client will fallback:', (e as Error).message)
+    }
+
+    // 第一时间 detect claude CLI 真实路径写到 process.env, claude-runner spawn 用这个;
+    // settings.claudeCliPath 优先 (老板手填的), 没填就 detect (会扫 ~/.local/bin/claude.exe 等 7 个 candidate)
+    const userClaudeCliPath = getSettings().claudeCliPath
+    const extras = userClaudeCliPath ? [userClaudeCliPath] : []
+    const detectedClaudeCli = await detectClaudeCli(extras)
+    if (detectedClaudeCli) {
+      process.env.CLAUDE_CLI_PATH = detectedClaudeCli
+      // 顺手把 detect 到的路径写回 settings, SettingsPanel 显示自动 detect 状态
+      if (!userClaudeCliPath) {
+        updateSettings({ claudeCliPath: detectedClaudeCli })
+      }
+      // eslint-disable-next-line no-console
+      console.log(`[claude] using CLI: ${detectedClaudeCli}`)
+    } else {
+      // eslint-disable-next-line no-console
+      console.warn('[claude] CLI not detected — agent 对话 spawn 会失败, 老板去 Settings 手填路径')
+    }
+
     registerIpcHandlers()
     startRedisSubscriber()
-    createMainWindow()
+    const mainWindow = createMainWindow()
+    // BrowserView 整合 切片 1: 主窗口起完立即 init manager + restore 上次的 tab
+    initBrowserViewManager(mainWindow)
+    restoreTabs()
     createTray(() => BrowserWindow.getAllWindows()[0] || null)
     registerGlobalShortcut(() => BrowserWindow.getAllWindows()[0] || null)
     applyAutostart()

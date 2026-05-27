@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { X, CheckCircle2, AlertCircle } from 'lucide-react'
+import { X, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react'
 import type { AppSettings } from '@shared/types'
 import { cn } from '@/lib/cn'
 
@@ -125,6 +125,57 @@ export function SettingsPanel({ open, onClose }: Props) {
               onBlur={() => save({ username: settings.username })}
               className="w-full px-3 py-2 text-sm rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
             />
+          </section>
+
+          <section>
+            <label className="block text-sm font-medium text-gemini mb-2">新对话默认目录（claude code 跑这）</label>
+            <div className="flex gap-2">
+              <input
+                value={settings.defaultProjectDir}
+                onChange={(e) => setSettings({ ...settings, defaultProjectDir: e.target.value })}
+                onBlur={() => save({ defaultProjectDir: settings.defaultProjectDir })}
+                placeholder="E:\agent\omni"
+                className="flex-1 px-3 py-2 text-xs font-mono rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
+              />
+              <button
+                onClick={async () => {
+                  const dir = await window.api.pickDirectory(settings.defaultProjectDir)
+                  if (dir) {
+                    setSettings({ ...settings, defaultProjectDir: dir })
+                    save({ defaultProjectDir: dir })
+                  }
+                }}
+                className="shrink-0 px-3 py-2 text-xs rounded-lg bg-indigo-500 text-white hover:opacity-90 inline-flex items-center gap-1.5"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                选择
+              </button>
+            </div>
+            <div className="mt-1 text-xs text-gemini-weak">
+              默认 E:\agent\omni — 这是关键：cwd 落 omni 才能拿到 .claude/skills/ 下 7 个业务 skill
+              （cost-luru / sku-pipeline / product-analysis 等）。用户级 ~/.claude/skills/ 55 个公共 skill
+              跟 cwd 无关永远可用。
+            </div>
+          </section>
+
+          <section>
+            <label className="block text-sm font-medium text-gemini mb-2">omni 服务启停脚本（高级）</label>
+            <div className="space-y-2">
+              <input
+                value={settings.omniStartScript}
+                onChange={(e) => setSettings({ ...settings, omniStartScript: e.target.value })}
+                onBlur={() => save({ omniStartScript: settings.omniStartScript })}
+                placeholder="启动 omni.bat 绝对路径"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
+              />
+              <input
+                value={settings.omniStopScript}
+                onChange={(e) => setSettings({ ...settings, omniStopScript: e.target.value })}
+                onBlur={() => save({ omniStopScript: settings.omniStopScript })}
+                placeholder="关闭 omni.bat 绝对路径"
+                className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
+              />
+            </div>
           </section>
 
           <section>

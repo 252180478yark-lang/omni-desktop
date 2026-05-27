@@ -123,6 +123,27 @@ export type RendererPushEvent =
   | { kind: 'human_gate_new'; session_id: string; gate: { short_id: string; summary: string; tool_name: string } }
   // W7 切片 3: claude 撞 Max usage limit
   | { kind: 'usage_limit'; session_id: string; retry_at_hint: string | null; paused_session_id: string }
+  // BrowserView 切片 1: tab 导航变化 (BrowserView did-navigate / did-navigate-in-page)
+  | { kind: 'tab_navigated'; tab_id: string; url: string }
+  // BrowserView 切片 5: tab 加载失败 / 成功 (frontend 没起时显错误页 overlay)
+  | { kind: 'tab_load_failed'; tab_id: string; url: string; error_code: number; error_description: string }
+  | { kind: 'tab_load_ok'; tab_id: string }
+
+// === BrowserView 整合 切片 1: tab IPC 参数 ===
+export interface TabInfo {
+  id: string
+  label: string
+  path: string      // 相对路径, 如 '/knowledge'
+  url: string       // 完整 URL, 如 'http://localhost:3000/knowledge'
+  icon?: string     // lucide icon name 或 emoji
+}
+
+export interface IpcTabCreateArg extends TabInfo {}
+export interface IpcTabCloseArg { id: string }
+export interface IpcTabSwitchArg { id: string | null }  // null 表示切到 Agent (隐藏所有 BrowserView)
+export interface IpcTabSetPathArg { id: string; path: string }
+export interface IpcTabSetBoundsArg { x: number; y: number; width: number; height: number }
+export interface IpcTabListResult { tabs: { id: string; url: string }[]; activeId: string | null }
 
 // === W5-C settings ===
 export interface AppSettings {
@@ -139,4 +160,18 @@ export interface AppSettings {
   // null 时 main.ts 启动期 crypto.randomBytes 自动生成 + 持久化
   // 老板通过 settings UI 看到 token 复制到手机端配置
   orchToken: string | null
+  // === 新对话默认 cwd: claude code 在哪个目录跑 ===
+  // 老板设计是 "claude code 当大脑 + skills 当工具", 默认必须落在 omni 项目根
+  // 才能调到 .claude/skills/ 下 7 个业务 skill (cost-luru/sku-pipeline 等);
+  // 用户级 ~/.claude/skills/ 55 个 + plugin skills 跟 cwd 无关永远可用.
+  // createSession 不传 project_dir 时 fallback 用这个.
+  defaultProjectDir: string
+  // === omni 服务起停脚本 (.bat) 路径 ===
+  // 桌面已有"启动 omni.bat"/"关闭 omni.bat" 是 SoT, 不在 desktop 仓库重写
+  omniStartScript: string
+  omniStopScript: string
+  // === BrowserView 整合 切片 1: 持久化已打开的 tab ===
+  // 重启 app 自动 restore. tabs.length===0 时 UI 跟原来一样 (agent 全宽).
+  openTabs: TabInfo[]
+  activeTabId: string | null
 }

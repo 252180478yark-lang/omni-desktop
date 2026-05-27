@@ -99,14 +99,18 @@ export async function startHttpServer(port: number, token: string): Promise<Http
   })
 
   // sessions: create
+  // project_dir 缺省时 fallback settings.defaultProjectDir (E:\agent\omni)
+  // 跟 IPC_CREATE_SESSION 行为对齐: 远程手机/Mac 调也保证 cwd 锁 omni.
   app.post('/api/sessions', async (req, res) => {
     try {
       const { title, sku_id, project_dir } = req.body || {}
       const claudeSessionId = crypto.randomUUID()
+      const { getSettings } = await import('./settings-store')
+      const finalProjectDir = project_dir || getSettings().defaultProjectDir
       const r = await pool.query(
         `INSERT INTO mcp.agent_sessions (claude_session_id, title, sku_id, project_dir)
          VALUES ($1, $2, $3, $4) RETURNING *`,
-        [claudeSessionId, title || '新对话', sku_id || null, project_dir || null],
+        [claudeSessionId, title || '新对话', sku_id || null, finalProjectDir],
       )
       res.json(r.rows[0])
     } catch (err) {

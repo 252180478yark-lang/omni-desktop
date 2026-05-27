@@ -11,9 +11,16 @@ export function getDefaultCandidates(): string[] {
   const home = os.homedir()
   if (isWindows()) {
     return [
+      // native installer 装的位置 (老板就装这里)
+      path.join(home, '.local', 'bin', 'claude.exe'),
+      path.join(home, '.local', 'bin', 'claude.cmd'),
+      // npm i -g 装的位置
       path.join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+      path.join(home, 'AppData', 'Roaming', 'npm', 'claude.exe'),
       path.join(home, '.npm-global', 'claude.cmd'),
       'C:\\Program Files\\nodejs\\claude.cmd',
+      // 不带后缀让 shell 按 PATHEXT 解析 (兜底)
+      'claude',
       'claude.cmd',
     ]
   }

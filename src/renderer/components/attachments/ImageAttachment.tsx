@@ -1,29 +1,75 @@
-'use client'
 import { useState } from 'react'
+import { ImageOff } from 'lucide-react'
+import { cn } from '@/lib/cn'
+import { Lightbox } from './Lightbox'
 
-interface Props { url: string; alt?: string }
+interface Props {
+  url: string
+  thumbnail_url?: string
+  alt?: string
+}
 
-export function ImageAttachment({ url, alt }: Props) {
+/**
+ * 切片 4: 图片附件 inline 缩略图.
+ *
+ * - max-w-md / max-h-72 / rounded-claude-md / border claude-border
+ * - 点击打开 Lightbox 全屏预览
+ * - 支持 file://, http://, https:// 协议 (Electron 已通 webSecurity 配置允许 file://)
+ * - 加载失败显示 broken icon + alt 文字 (claude-error 色)
+ * - 优先 thumbnail_url 显示缩略, 全屏用原图 url
+ */
+export function ImageAttachment({ url, thumbnail_url, alt }: Props) {
   const [open, setOpen] = useState(false)
+  const [broken, setBroken] = useState(false)
+
+  if (broken) {
+    return (
+      <div
+        className={cn(
+          'inline-flex items-center gap-2 px-3 py-2',
+          'rounded-claude-md max-w-md',
+          'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+          'border border-claude-border dark:border-claude-borderDark',
+          'text-xs text-claude-error',
+        )}
+        title={url}
+      >
+        <ImageOff className="w-4 h-4 shrink-0" />
+        <span className="truncate">
+          {alt ? `加载失败: ${alt}` : '图片加载失败'}
+        </span>
+      </div>
+    )
+  }
+
+  const src = thumbnail_url || url
+
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="block max-w-[320px] rounded-lg overflow-hidden border border-gray-200 hover:border-violet-400 transition-colors"
+        className={cn(
+          'block overflow-hidden p-0',
+          'rounded-claude-md',
+          'border border-claude-border dark:border-claude-borderDark',
+          'bg-claude-card dark:bg-claude-cardDark',
+          'hover:border-claude-accentSoft dark:hover:border-claude-accentSoftDark',
+          'transition-colors',
+        )}
+        aria-label={alt ? `预览图片: ${alt}` : '预览图片'}
       >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={url} alt={alt || 'image'} className="w-full h-auto" loading="lazy" />
+        <img
+          src={src}
+          alt={alt || 'image'}
+          className="max-w-md max-h-72 w-auto h-auto object-contain block"
+          loading="lazy"
+          onError={() => setBroken(true)}
+          draggable={false}
+        />
       </button>
-      {open && (
-        <div
-          className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4"
-          onClick={() => setOpen(false)}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={url} alt={alt || 'image'} className="max-w-full max-h-full object-contain" />
-        </div>
-      )}
+
+      {open && <Lightbox src={url} alt={alt} onClose={() => setOpen(false)} />}
     </>
   )
 }

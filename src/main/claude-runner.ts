@@ -1,7 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import type { Readable } from 'node:stream'
+import path from 'node:path'
 import type { ClaudeStreamChunk } from '@shared/types'
+import { ensureTempMcpConfigSync } from './mcp-config'
 
 export interface SpawnOptions {
   prompt: string
@@ -76,25 +78,46 @@ export async function* parseStreamChunks(stream: Readable): AsyncGenerator<Claud
 }
 
 export interface ClaudeRunner extends EventEmitter {
-  readonly proc: ChildProcessWithoutNullStreams
+  readonly proc: ChildProcess
   cancel(): void
 }
 
 export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
+  // spawn 前防御性 ensure mcp-config 文件存在 (被 cleanup race / claude.exe 自身
+  // 清理 .tmp 等情况都接得住). path 形如 ~/.claude/.tmp/mcp-<sessionId>.json,
+  // 反解 sessionId 重写; path 不是这格式 (单元测试自定义 path) 时跳过.
+  const m = path.basename(opts.mcpConfigPath).match(/^mcp-(.+)\.json$/i)
+  if (m) {
+    try { ensureTempMcpConfigSync(m[1]) } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn('[claude-runner] ensureTempMcpConfigSync failed:', (e as Error).message)
+    }
+  }
+
   const args = buildSpawnArgs(opts)
   const emitter = new EventEmitter() as ClaudeRunner
 
   const isWindows = process.platform === 'win32'
-  const claudeCmd = isWindows ? 'claude.cmd' : 'claude'
+  // CLAUDE_CLI_PATH env 优先 (main.ts 启动期 detect 后写入); 老板 native installer
+  // 装的是 .local\bin\claude.exe 而非 .cmd, 直接 'claude.cmd' shell 解析会 fail
+  const claudeCmd =
+    process.env.CLAUDE_CLI_PATH && process.env.CLAUDE_CLI_PATH.trim().length > 0
+      ? process.env.CLAUDE_CLI_PATH
+      : isWindows
+        ? 'claude.cmd'
+        : 'claude'
 
   const proc = spawn(claudeCmd, args, {
     cwd: opts.cwd || process.cwd(),
     env: { ...process.env },
-    stdio: ['pipe', 'pipe', 'pipe'],
+    // stdin 用 'ignore' 不给 pipe — claude.exe 用 -p argv 传 prompt 不需要 stdin;
+    // 之前 'pipe' 模式 Electron main process spawn 时 claude 看 stdin 不是 TTY 又没数据
+    // 立刻退出 (task_done duration_ms=0 没 chunk), 改成 'ignore' 让 claude 不 try read stdin
+    stdio: ['ignore', 'pipe', 'pipe'],
     shell: isWindows,
   })
 
-  ;(emitter as unknown as { proc: ChildProcessWithoutNullStreams }).proc = proc
+  ;(emitter as unknown as { proc: ChildProcess }).proc = proc
 
   ;(async () => {
     try {

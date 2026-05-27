@@ -80,6 +80,9 @@ export class SessionManager extends EventEmitter {
     runner.on('chunk', (chunk: { type: string; session_id?: string }) => {
       if (chunk.type === 'system' && chunk.session_id && !sess.claudeSessionId) {
         sess.claudeSessionId = chunk.session_id
+        // 把真 session_id 抛给 ipc-handler 的 streamRunnerToAll 回写 db, 否则下次
+        // IPC_OPEN_SESSION 还是吃 db 里那个 placeholder UUID
+        runner.emit('claude_session_id_resolved', chunk.session_id)
       }
     })
     runner.on('exit', () => {

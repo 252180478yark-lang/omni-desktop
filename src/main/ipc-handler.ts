@@ -1,5 +1,5 @@
 // src/main/ipc-handler.ts
-import { ipcMain, BrowserWindow } from 'electron'
+import { ipcMain, BrowserWindow, dialog } from 'electron'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import os from 'node:os'
@@ -18,14 +18,25 @@ import {
   IPC_GET_SETTINGS,
   IPC_UPDATE_SETTINGS,
   IPC_DETECT_CLAUDE,
+  IPC_PICK_DIRECTORY,
+  IPC_OMNI_START,
+  IPC_OMNI_STOP,
+  IPC_OMNI_STATUS,
   IPC_PUSH_EVENT,
+  IPC_TAB_CREATE,
+  IPC_TAB_CLOSE,
+  IPC_TAB_SWITCH,
+  IPC_TAB_LIST,
+  IPC_TAB_SET_PATH,
+  IPC_TAB_SET_BOUNDS,
 } from '@shared/ipc-channels'
 import type {
   IpcListSessionsArg, IpcCreateSessionArg, IpcGetSessionArg, IpcDeleteSessionArg,
   IpcUpdateSessionArg, IpcOpenSessionArg, IpcSendPromptArg, IpcCancelArg,
   IpcDecideGateArg, IpcUploadFileArg,
+  IpcTabCreateArg, IpcTabCloseArg, IpcTabSwitchArg, IpcTabSetPathArg, IpcTabSetBoundsArg,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
-  RendererPushEvent, AppSettings,
+  RendererPushEvent, AppSettings, TabInfo,
 } from '@shared/types'
 import { getPgPool } from './pg-client'
 import { writeTempMcpConfig } from './mcp-config'
@@ -36,6 +47,9 @@ import { getSettings, updateSettings } from './settings-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { applyAutostart } from './autostart'
 import { registerGlobalShortcut } from './shortcut'
+import { omniStart, omniStop, omniStatus } from './omni-service'
+import { getBrowserViewManager } from './browser-view-manager'
+import { persistTabs } from './tab-store'
 import type { ClaudeRunner, UsageLimitInfo } from './claude-runner'
 
 type PushSubscriber = (event: RendererPushEvent) => void
@@ -86,6 +100,25 @@ export function streamRunnerToAll(runner: ClaudeRunner, sessionId: string): void
   runner.on('stderr', (data: string) => {
     // eslint-disable-next-line no-console
     console.error(`[claude-stderr ${sessionId}]`, data)
+    // 转发 stderr 到 renderer DevTools console (packaged 应用看不到 main console);
+    // 用 'error' kind 但 error 字段标 claude_stderr, renderer 可选择只 log 不显红 toast
+    broadcastEvent({
+      kind: 'error', session_id: sessionId, error: 'claude_stderr', detail: data.slice(0, 1000),
+    })
+  })
+  // 首次拿到 claude CLI 真 session_id 时, 把 db 里 IPC_CREATE_SESSION 塞的 placeholder
+  // 替换成真值. 不做的话 message_count > 0 之后 IPC_OPEN_SESSION 又会读到 placeholder,
+  // --resume 一样找不到 jsonl 报 "No conversation found".
+  runner.on('claude_session_id_resolved', (claudeSessionId: string) => {
+    getPgPool().query(
+      `UPDATE mcp.agent_sessions
+          SET claude_session_id = $1, updated_at = NOW()
+        WHERE id = $2`,
+      [claudeSessionId, sessionId],
+    ).catch((err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[claude_session_id_resolved ${sessionId}] db update failed:`, (err as Error).message)
+    })
   })
   runner.on('error', (err: Error) => {
     broadcastEvent({
@@ -241,12 +274,16 @@ export function registerIpcHandlers(): void {
   })
 
   // sessions:create
+  // project_dir 缺省时 fallback 用 settings.defaultProjectDir (默认 E:\agent\omni),
+  // 让 claude code 调到 omni 的 .claude/skills/ 业务 skill. 这是老板设计的核心:
+  // claude code 当大脑 + skills 当工具.
   ipcMain.handle(IPC_CREATE_SESSION, async (_e, arg: IpcCreateSessionArg) => {
     const claudeSessionId = crypto.randomUUID()
+    const projectDir = arg.project_dir || getSettings().defaultProjectDir
     const r = await pool.query(
       `INSERT INTO mcp.agent_sessions (claude_session_id, title, sku_id, project_dir)
        VALUES ($1, $2, $3, $4) RETURNING *`,
-      [claudeSessionId, arg.title || '新对话', arg.sku_id || null, arg.project_dir || null],
+      [claudeSessionId, arg.title || '新对话', arg.sku_id || null, projectDir],
     )
     return r.rows[0]
   })
@@ -295,7 +332,14 @@ export function registerIpcHandlers(): void {
     const row = r.rows[0]
     const mcpConfigPath = await writeTempMcpConfig(arg.id)
     const sess = mgr.open(arg.id, { mcpConfigPath, projectDir: row.project_dir })
-    sess.claudeSessionId = row.claude_session_id
+    // 只在真正跑过对话 (message_count>0) 时回填 claude_session_id 给 spawn 走
+    // --resume; 否则 db 里那个是 IPC_CREATE_SESSION 时塞的 placeholder UUID, jsonl 文件
+    // 不存在, 传给 claude --resume 会立刻报 "No conversation found with session ID: ..."
+    // 然后 claude 直接退出 (老板这边表现为发啥都没反应 + stderr 看到这行报错).
+    // 拿到真 session_id 后会通过 'claude_session_id_resolved' 事件回写 db (见下方 spawn).
+    if (row.message_count > 0 && row.claude_session_id) {
+      sess.claudeSessionId = row.claude_session_id
+    }
     // history jsonl 路径: 优先用 session 自己的 project_dir, 没有时回退老兼容逻辑
     const projectDir = row.project_dir || process.env.OMNI_PROJECT_DIR || process.cwd()
     const sessionsDir = path.join(os.homedir(), '.claude', 'projects', encodeProjectDir(projectDir))
@@ -374,5 +418,98 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_DETECT_CLAUDE, async () => {
     const extra = getSettings().claudeCliPath ? [getSettings().claudeCliPath!] : []
     return await detectClaudeCli(extra)
+  })
+
+  // system:pick_directory — 让 SettingsPanel 弹原生文件夹选择器选 defaultProjectDir
+  ipcMain.handle(IPC_PICK_DIRECTORY, async (e, arg: { defaultPath?: string } = {}) => {
+    const win = BrowserWindow.fromWebContents(e.sender)
+    const opts: Electron.OpenDialogOptions = {
+      properties: ['openDirectory'],
+      defaultPath: arg.defaultPath,
+    }
+    const result = win
+      ? await dialog.showOpenDialog(win, opts)
+      : await dialog.showOpenDialog(opts)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  // omni:start / stop / status — 走桌面"启动 omni.bat"/"关闭 omni.bat" (SoT)
+  ipcMain.handle(IPC_OMNI_START, async () => omniStart())
+  ipcMain.handle(IPC_OMNI_STOP, async () => omniStop())
+  ipcMain.handle(IPC_OMNI_STATUS, async () => omniStatus())
+
+  // === BrowserView 整合 切片 1: tab handlers ===
+  //
+  // 设计: renderer 是 SoT (tabStore 拥有 TabInfo 完整字段), main 只管 view 生命周期.
+  // 每次写都同步 persistTabs 让 settings 跟得上. renderer 用 list 主动拉的话需要再
+  // 自己附 label/icon (main 这边只存 url) — 但通常 renderer 写完不会 list, 仅启动 restore
+  // 时才从 settings 拿.
+  const _tabsState: Map<string, TabInfo> = new Map()
+  let _activeTabId: string | null = null
+  // 启动时把 settings 里的 tab 同步进内存 (BrowserViewManager 那边 restoreTabs 也会
+  // 跑, 我们这里同步状态便于后续 persistTabs 重写时不丢字段)
+  const initialSettings = getSettings()
+  for (const t of initialSettings.openTabs || []) _tabsState.set(t.id, t)
+  _activeTabId = initialSettings.activeTabId
+
+  const persist = () => {
+    persistTabs(Array.from(_tabsState.values()), _activeTabId)
+  }
+
+  ipcMain.handle(IPC_TAB_CREATE, async (_e, arg: IpcTabCreateArg) => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) throw new Error('browser_view_manager_not_initialized')
+    mgr.createTab(arg)
+    _tabsState.set(arg.id, arg)
+    persist()
+    return { ok: true }
+  })
+
+  ipcMain.handle(IPC_TAB_CLOSE, async (_e, arg: IpcTabCloseArg) => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) throw new Error('browser_view_manager_not_initialized')
+    mgr.closeTab(arg.id)
+    _tabsState.delete(arg.id)
+    if (_activeTabId === arg.id) _activeTabId = null
+    persist()
+    return { ok: true }
+  })
+
+  ipcMain.handle(IPC_TAB_SWITCH, async (_e, arg: IpcTabSwitchArg) => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) throw new Error('browser_view_manager_not_initialized')
+    mgr.switchTab(arg.id)
+    _activeTabId = arg.id
+    persist()
+    return { ok: true }
+  })
+
+  ipcMain.handle(IPC_TAB_LIST, async () => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) return { tabs: [], activeId: null }
+    return mgr.listTabs()
+  })
+
+  ipcMain.handle(IPC_TAB_SET_PATH, async (_e, arg: IpcTabSetPathArg) => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) throw new Error('browser_view_manager_not_initialized')
+    mgr.setTabPath(arg.id, arg.path)
+    // url 跟 path 同步进 _tabsState (renderer 也会收到 tab_navigated 但这里也存一份)
+    const tab = _tabsState.get(arg.id)
+    if (tab) {
+      const base = 'http://localhost:3000'
+      const fullUrl = `${base}${arg.path.startsWith('/') ? arg.path : '/' + arg.path}`
+      _tabsState.set(arg.id, { ...tab, path: arg.path, url: fullUrl })
+      persist()
+    }
+    return { ok: true }
+  })
+
+  ipcMain.handle(IPC_TAB_SET_BOUNDS, async (_e, arg: IpcTabSetBoundsArg) => {
+    const mgr = getBrowserViewManager()
+    if (!mgr) return { ok: true }  // 还没 init 时静默 (renderer 可能比 main 先 mount)
+    mgr.setBounds(arg)
+    return { ok: true }
   })
 }

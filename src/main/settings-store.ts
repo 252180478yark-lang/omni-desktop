@@ -7,11 +7,20 @@ const defaults: AppSettings = {
   autoStart: false,
   theme: 'system',
   omniKeUrl: 'http://localhost:8002',
-  omniPgUrl: 'postgresql://omni_user:omni_pass@localhost:5432/omni_vibe_db',
+  // 跟 omni 主仓库 .env 的 POSTGRES_PASSWORD / REDIS_PASSWORD 默认值保持一致
+  omniPgUrl: 'postgresql://omni_user:changeme_in_production@localhost:5432/omni_vibe_db',
   omniRedisUrl: 'redis://:changeme_redis@localhost:6379/1',
   username: 'Boss',
   orchPort: 7777,
   orchToken: null,
+  // claude code 必须在 omni 项目目录跑才能拿到 .claude/skills/ 下 7 个业务 skill
+  defaultProjectDir: 'E:\\agent\\omni',
+  // 桌面两个 .bat 是 SoT, 不在 desktop 仓库重写
+  omniStartScript: 'C:\\Users\\Administrator\\Desktop\\启动 omni.bat',
+  omniStopScript: 'C:\\Users\\Administrator\\Desktop\\关闭 omni.bat',
+  // BrowserView 整合 切片 1: 默认空 → UI 等同于改造前 (agent 全宽)
+  openTabs: [],
+  activeTabId: null,
 }
 
 let _store: Store<AppSettings> | null = null
@@ -39,6 +48,11 @@ export function getSettings(): AppSettings {
     username: store.get('username'),
     orchPort: store.get('orchPort'),
     orchToken: store.get('orchToken'),
+    defaultProjectDir: store.get('defaultProjectDir'),
+    omniStartScript: store.get('omniStartScript'),
+    omniStopScript: store.get('omniStopScript'),
+    openTabs: store.get('openTabs'),
+    activeTabId: store.get('activeTabId'),
   }
 }
 

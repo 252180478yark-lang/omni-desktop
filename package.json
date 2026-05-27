@@ -1,11 +1,11 @@
 {
   "name": "omni-desktop",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "omni agent chat desktop app (Electron + Gemini-style UI)",
   "main": "dist-main/main/main.js",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k \"npm:dev:renderer\" \"wait-on tcp:5173 && npm:dev:main\"",
+    "dev": "concurrently -k -n renderer,main \"npm run dev:renderer\" \"wait-on tcp:5173 && npm run dev:main\"",
     "dev:renderer": "vite",
     "dev:main": "npm run build:main && npm run build:preload && electron .",
     "build": "npm run build:main && npm run build:preload && npm run build:renderer",

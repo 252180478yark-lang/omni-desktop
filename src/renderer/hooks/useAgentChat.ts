@@ -183,7 +183,7 @@ export function useAgentChat(
     setMessages((prev) => [
       ...prev,
       {
-        id: `local-${Date.now()}`,
+        id: `local-${crypto.randomUUID()}`,
         session_id: sid,
         role: 'user',
         text: prompt,

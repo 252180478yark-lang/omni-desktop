@@ -29,15 +29,24 @@ import {
   IPC_TAB_LIST,
   IPC_TAB_SET_PATH,
   IPC_TAB_SET_BOUNDS,
+  IPC_RATE_MESSAGE,
+  IPC_RATE_TOOL_CALL,
+  IPC_REPORT_BUG,
+  IPC_LIST_BUGS,
+  IPC_UPDATE_BUG,
 } from '@shared/ipc-channels'
 import type {
   IpcListSessionsArg, IpcCreateSessionArg, IpcGetSessionArg, IpcDeleteSessionArg,
   IpcUpdateSessionArg, IpcOpenSessionArg, IpcSendPromptArg, IpcCancelArg,
   IpcDecideGateArg, IpcUploadFileArg,
   IpcTabCreateArg, IpcTabCloseArg, IpcTabSwitchArg, IpcTabSetPathArg, IpcTabSetBoundsArg,
+  IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
+  IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
+  ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
   RendererPushEvent, AppSettings, TabInfo,
 } from '@shared/types'
+import { logClientEvent } from './client-logger'
 import { getPgPool } from './pg-client'
 import { writeTempMcpConfig } from './mcp-config'
 import { readSessionHistory, encodeProjectDir } from './history-reader'
@@ -54,6 +63,61 @@ import type { ClaudeRunner, UsageLimitInfo } from './claude-runner'
 
 type PushSubscriber = (event: RendererPushEvent) => void
 const _externalSubscribers = new Set<PushSubscriber>()
+
+/**
+ * Bug 记忆库 phase A+ (2026-05-28): 给每个 ipcMain.handle 套日志壳.
+ *
+ * 自动落 client_logs:
+ * - 成功: severity='info', result=返回值
+ * - 抛错: severity='error', stack_trace=err.stack, result={error: msg}, throw 不吞
+ *
+ * payload 取 args[0] (典型场景: ipcRenderer.invoke(channel, oneArg) — 跟 ipc-handler
+ * 里所有 handler 的 (e, arg) 签名一致). args.length===0 时 payload 留 undefined.
+ *
+ * 不重日: KE 不可达自动丢, 不影响业务. duration_ms 给 latency 异常分析用.
+ *
+ * 用 any 是为了让 wrapHandler 能套各种 (e, arg: SpecificType) => Promise<R> 形签名;
+ * runtime 行为正确, type 上 ipcMain.handle 的 listener arg 永远 unknown 不好窄化.
+ * 返 ipcMain.handle 期望的 (e, ...any[]) => Promise<R> 形, 类型直接 cast.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function wrapHandler<R>(
+  channel: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  fn: (e: Electron.IpcMainInvokeEvent, ...args: any[]) => R | Promise<R>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): (e: Electron.IpcMainInvokeEvent, ...args: any[]) => Promise<R> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return async (event: Electron.IpcMainInvokeEvent, ...args: any[]): Promise<R> => {
+    const t0 = Date.now()
+    try {
+      const result = await fn(event, ...args)
+      logClientEvent({
+        client: 'desktop',
+        event_type: 'ipc_call',
+        severity: 'info',
+        channel,
+        payload: args[0],
+        result,
+        duration_ms: Date.now() - t0,
+      })
+      return result
+    } catch (e) {
+      const err = e as Error
+      logClientEvent({
+        client: 'desktop',
+        event_type: 'ipc_call',
+        severity: 'error',
+        channel,
+        payload: args[0],
+        result: { error: err?.message },
+        stack_trace: err?.stack,
+        duration_ms: Date.now() - t0,
+      })
+      throw e
+    }
+  }
+}
 
 /**
  * W7 切片 2: 让 http-server.ts (远程手机/Mac) 也能收到跟 BrowserWindow 一样
@@ -171,6 +235,17 @@ function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
           text: block.text,
           created_at: createdAt,
         })
+      } else if (block.type === 'thinking') {
+        // claude extended thinking — 不接住老板 UI 上一直停在 "Claude 思考中..."
+        // pulse 像掉线; MessageStream 对 role='system' + text 渲染 ThinkingBlock
+        // (淡灰斜体 + 折叠), 老板能展开看推理过程
+        out.push({
+          id: `${chunk.message.id}-thinking-${out.length}`,
+          session_id: sessionId,
+          role: 'system',
+          text: block.thinking,
+          created_at: createdAt,
+        })
       } else if (block.type === 'tool_use') {
         out.push({
           id: `${block.id}-call`,
@@ -262,7 +337,8 @@ export function registerIpcHandlers(): void {
   })
 
   // sessions:list
-  ipcMain.handle(IPC_LIST_SESSIONS, async (_e, _arg: IpcListSessionsArg) => {
+  // Bug 记忆库 phase A+: 所有 ipcMain.handle 包 wrapHandler 自动落 client_logs
+  ipcMain.handle(IPC_LIST_SESSIONS, wrapHandler(IPC_LIST_SESSIONS, async (_e, _arg: IpcListSessionsArg) => {
     const r = await pool.query(
       `SELECT id, claude_session_id, title, sku_id, project_dir, last_message_preview, message_count, status, created_at, updated_at
          FROM mcp.agent_sessions
@@ -271,13 +347,13 @@ export function registerIpcHandlers(): void {
         LIMIT 100`,
     )
     return r.rows
-  })
+  }))
 
   // sessions:create
   // project_dir 缺省时 fallback 用 settings.defaultProjectDir (默认 E:\agent\omni),
   // 让 claude code 调到 omni 的 .claude/skills/ 业务 skill. 这是老板设计的核心:
   // claude code 当大脑 + skills 当工具.
-  ipcMain.handle(IPC_CREATE_SESSION, async (_e, arg: IpcCreateSessionArg) => {
+  ipcMain.handle(IPC_CREATE_SESSION, wrapHandler(IPC_CREATE_SESSION, async (_e, arg: IpcCreateSessionArg) => {
     const claudeSessionId = crypto.randomUUID()
     const projectDir = arg.project_dir || getSettings().defaultProjectDir
     const r = await pool.query(
@@ -286,23 +362,23 @@ export function registerIpcHandlers(): void {
       [claudeSessionId, arg.title || '新对话', arg.sku_id || null, projectDir],
     )
     return r.rows[0]
-  })
+  }))
 
   // sessions:get
-  ipcMain.handle(IPC_GET_SESSION, async (_e, arg: IpcGetSessionArg) => {
+  ipcMain.handle(IPC_GET_SESSION, wrapHandler(IPC_GET_SESSION, async (_e, arg: IpcGetSessionArg) => {
     const r = await pool.query(`SELECT * FROM mcp.agent_sessions WHERE id = $1`, [arg.id])
     if (r.rowCount === 0) throw new Error('not_found')
     return r.rows[0]
-  })
+  }))
 
   // sessions:delete (soft)
-  ipcMain.handle(IPC_DELETE_SESSION, async (_e, arg: IpcDeleteSessionArg) => {
+  ipcMain.handle(IPC_DELETE_SESSION, wrapHandler(IPC_DELETE_SESSION, async (_e, arg: IpcDeleteSessionArg) => {
     await pool.query(`UPDATE mcp.agent_sessions SET status = 'deleted', updated_at = NOW() WHERE id = $1`, [arg.id])
     return { success: true }
-  })
+  }))
 
   // sessions:update
-  ipcMain.handle(IPC_UPDATE_SESSION, async (_e, arg: IpcUpdateSessionArg) => {
+  ipcMain.handle(IPC_UPDATE_SESSION, wrapHandler(IPC_UPDATE_SESSION, async (_e, arg: IpcUpdateSessionArg) => {
     const r = await pool.query(
       `UPDATE mcp.agent_sessions
           SET title = COALESCE($2, title),
@@ -315,10 +391,10 @@ export function registerIpcHandlers(): void {
     )
     if (r.rowCount === 0) throw new Error('not_found')
     return r.rows[0]
-  })
+  }))
 
   // sessions:open
-  ipcMain.handle(IPC_OPEN_SESSION, async (_e, arg: IpcOpenSessionArg) => {
+  ipcMain.handle(IPC_OPEN_SESSION, wrapHandler(IPC_OPEN_SESSION, async (_e, arg: IpcOpenSessionArg) => {
     const r = await pool.query<{
       id: string; claude_session_id: string; title: string; sku_id: string | null
       project_dir: string | null
@@ -358,25 +434,44 @@ export function registerIpcHandlers(): void {
       updated_at: row.updated_at.toISOString(),
     }
     return { session, history }
-  })
+  }))
 
   // chat:send_prompt
-  ipcMain.handle(IPC_SEND_PROMPT, async (_e, arg: IpcSendPromptArg) => {
-    if (!mgr.has(arg.session_id)) throw new Error('session_not_open')
-    const runner = mgr.spawn(arg.session_id, arg.prompt)
+  ipcMain.handle(IPC_SEND_PROMPT, wrapHandler(IPC_SEND_PROMPT, async (_e, arg: IpcSendPromptArg) => {
+    // 典型场景: dev 重启 main / TTL 淘汰 / LRU 淘汰 → session 不在 manager 但
+    // renderer 仍持有旧 session_id 发消息. 之前直接 throw 'session_not_open' 让
+    // 老板看 error overlay 不好用. 改成自动从 DB lazy open 一次, just works.
+    if (!mgr.has(arg.session_id)) {
+      const r = await pool.query<{
+        id: string; claude_session_id: string;
+        project_dir: string | null; message_count: number;
+      }>(
+        `SELECT id, claude_session_id, project_dir, message_count
+           FROM mcp.agent_sessions WHERE id = $1`,
+        [arg.session_id],
+      )
+      if (r.rowCount === 0) throw new Error('session_not_found')
+      const row = r.rows[0]
+      const mcpConfigPath = await writeTempMcpConfig(arg.session_id)
+      const sess = mgr.open(arg.session_id, { mcpConfigPath, projectDir: row.project_dir })
+      if (row.message_count > 0 && row.claude_session_id) {
+        sess.claudeSessionId = row.claude_session_id
+      }
+    }
+    const runner = await mgr.spawn(arg.session_id, arg.prompt)
     streamRunnerToAll(runner, arg.session_id)
     return { ok: true }
-  })
+  }))
 
   // chat:cancel
-  ipcMain.handle(IPC_CANCEL, async (_e, arg: IpcCancelArg) => {
+  ipcMain.handle(IPC_CANCEL, wrapHandler(IPC_CANCEL, async (_e, arg: IpcCancelArg) => {
     const sess = mgr.get(arg.session_id)
     if (sess?.runner) sess.runner.cancel()
     return { ok: true }
-  })
+  }))
 
   // chat:decide_gate → 调 KE HTTP endpoint
-  ipcMain.handle(IPC_DECIDE_GATE, async (_e, arg: IpcDecideGateArg) => {
+  ipcMain.handle(IPC_DECIDE_GATE, wrapHandler(IPC_DECIDE_GATE, async (_e, arg: IpcDecideGateArg) => {
     const base = getSettings().omniKeUrl
     const resp = await fetch(`${base}/api/v1/mcp/human-gates/${arg.short_id}/${arg.decision}`, {
       method: 'POST',
@@ -388,10 +483,10 @@ export function registerIpcHandlers(): void {
       throw new Error(`gate_decide_failed: ${text}`)
     }
     return { ok: true }
-  })
+  }))
 
   // chat:upload_file
-  ipcMain.handle(IPC_UPLOAD_FILE, async (_e, arg: IpcUploadFileArg) => {
+  ipcMain.handle(IPC_UPLOAD_FILE, wrapHandler(IPC_UPLOAD_FILE, async (_e, arg: IpcUploadFileArg) => {
     const uploadBase = process.env.OMNI_UPLOAD_BASE || path.join(os.homedir(), '.omni-desktop', 'uploads')
     const dir = path.join(uploadBase, arg.session_id)
     await fs.mkdir(dir, { recursive: true })
@@ -401,27 +496,27 @@ export function registerIpcHandlers(): void {
     await fs.writeFile(target, Buffer.from(arg.file.data))
     const url = `file://${target.replace(/\\/g, '/')}`
     return { url, filename: arg.file.name, size: arg.file.data.byteLength, mime: arg.file.type }
-  })
+  }))
 
   // settings:get / update
-  ipcMain.handle(IPC_GET_SETTINGS, async () => getSettings())
-  ipcMain.handle(IPC_UPDATE_SETTINGS, async (_e, patch: Partial<AppSettings>) => {
+  ipcMain.handle(IPC_GET_SETTINGS, wrapHandler(IPC_GET_SETTINGS, async () => getSettings()))
+  ipcMain.handle(IPC_UPDATE_SETTINGS, wrapHandler(IPC_UPDATE_SETTINGS, async (_e, patch: Partial<AppSettings>) => {
     const newSettings = updateSettings(patch)
     if ('autoStart' in patch) applyAutostart()
     if ('globalShortcut' in patch) {
       registerGlobalShortcut(() => BrowserWindow.getAllWindows()[0] || null)
     }
     return newSettings
-  })
+  }))
 
   // system:detect_claude
-  ipcMain.handle(IPC_DETECT_CLAUDE, async () => {
+  ipcMain.handle(IPC_DETECT_CLAUDE, wrapHandler(IPC_DETECT_CLAUDE, async () => {
     const extra = getSettings().claudeCliPath ? [getSettings().claudeCliPath!] : []
     return await detectClaudeCli(extra)
-  })
+  }))
 
   // system:pick_directory — 让 SettingsPanel 弹原生文件夹选择器选 defaultProjectDir
-  ipcMain.handle(IPC_PICK_DIRECTORY, async (e, arg: { defaultPath?: string } = {}) => {
+  ipcMain.handle(IPC_PICK_DIRECTORY, wrapHandler(IPC_PICK_DIRECTORY, async (e, arg: { defaultPath?: string } = {}) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory'],
@@ -432,12 +527,12 @@ export function registerIpcHandlers(): void {
       : await dialog.showOpenDialog(opts)
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0]
-  })
+  }))
 
   // omni:start / stop / status — 走桌面"启动 omni.bat"/"关闭 omni.bat" (SoT)
-  ipcMain.handle(IPC_OMNI_START, async () => omniStart())
-  ipcMain.handle(IPC_OMNI_STOP, async () => omniStop())
-  ipcMain.handle(IPC_OMNI_STATUS, async () => omniStatus())
+  ipcMain.handle(IPC_OMNI_START, wrapHandler(IPC_OMNI_START, async () => omniStart()))
+  ipcMain.handle(IPC_OMNI_STOP, wrapHandler(IPC_OMNI_STOP, async () => omniStop()))
+  ipcMain.handle(IPC_OMNI_STATUS, wrapHandler(IPC_OMNI_STATUS, async () => omniStatus()))
 
   // === BrowserView 整合 切片 1: tab handlers ===
   //
@@ -457,16 +552,16 @@ export function registerIpcHandlers(): void {
     persistTabs(Array.from(_tabsState.values()), _activeTabId)
   }
 
-  ipcMain.handle(IPC_TAB_CREATE, async (_e, arg: IpcTabCreateArg) => {
+  ipcMain.handle(IPC_TAB_CREATE, wrapHandler(IPC_TAB_CREATE, async (_e, arg: IpcTabCreateArg) => {
     const mgr = getBrowserViewManager()
     if (!mgr) throw new Error('browser_view_manager_not_initialized')
     mgr.createTab(arg)
     _tabsState.set(arg.id, arg)
     persist()
     return { ok: true }
-  })
+  }))
 
-  ipcMain.handle(IPC_TAB_CLOSE, async (_e, arg: IpcTabCloseArg) => {
+  ipcMain.handle(IPC_TAB_CLOSE, wrapHandler(IPC_TAB_CLOSE, async (_e, arg: IpcTabCloseArg) => {
     const mgr = getBrowserViewManager()
     if (!mgr) throw new Error('browser_view_manager_not_initialized')
     mgr.closeTab(arg.id)
@@ -474,24 +569,24 @@ export function registerIpcHandlers(): void {
     if (_activeTabId === arg.id) _activeTabId = null
     persist()
     return { ok: true }
-  })
+  }))
 
-  ipcMain.handle(IPC_TAB_SWITCH, async (_e, arg: IpcTabSwitchArg) => {
+  ipcMain.handle(IPC_TAB_SWITCH, wrapHandler(IPC_TAB_SWITCH, async (_e, arg: IpcTabSwitchArg) => {
     const mgr = getBrowserViewManager()
     if (!mgr) throw new Error('browser_view_manager_not_initialized')
     mgr.switchTab(arg.id)
     _activeTabId = arg.id
     persist()
     return { ok: true }
-  })
+  }))
 
-  ipcMain.handle(IPC_TAB_LIST, async () => {
+  ipcMain.handle(IPC_TAB_LIST, wrapHandler(IPC_TAB_LIST, async () => {
     const mgr = getBrowserViewManager()
     if (!mgr) return { tabs: [], activeId: null }
     return mgr.listTabs()
-  })
+  }))
 
-  ipcMain.handle(IPC_TAB_SET_PATH, async (_e, arg: IpcTabSetPathArg) => {
+  ipcMain.handle(IPC_TAB_SET_PATH, wrapHandler(IPC_TAB_SET_PATH, async (_e, arg: IpcTabSetPathArg) => {
     const mgr = getBrowserViewManager()
     if (!mgr) throw new Error('browser_view_manager_not_initialized')
     mgr.setTabPath(arg.id, arg.path)
@@ -504,12 +599,128 @@ export function registerIpcHandlers(): void {
       persist()
     }
     return { ok: true }
-  })
+  }))
 
-  ipcMain.handle(IPC_TAB_SET_BOUNDS, async (_e, arg: IpcTabSetBoundsArg) => {
+  ipcMain.handle(IPC_TAB_SET_BOUNDS, wrapHandler(IPC_TAB_SET_BOUNDS, async (_e, arg: IpcTabSetBoundsArg) => {
     const mgr = getBrowserViewManager()
     if (!mgr) return { ok: true }  // 还没 init 时静默 (renderer 可能比 main 先 mount)
     mgr.setBounds(arg)
     return { ok: true }
-  })
+  }))
+
+  // === 反馈飞轮 (2026-05-28 phase A) ===
+  //
+  // 老板对 AI 消息点 👍/👎 → 转发到 KE REST endpoint
+  // POST /api/v1/mcp/messages/rate     (会话级 message 评分)
+  // POST /api/v1/mcp/tool-calls/<id>/rate (tool call 级评分)
+  //
+  // 不走 Human Gate (老板 hover 触发, 走 gate 太重). KE 不可达时返
+  // { ok:false, error:'ke_unreachable' } — renderer 显个 toast 但不影响业务.
+  // 客户端字段固定 'desktop', 区分 web 版 /chat 跟 orch 远程触发.
+  ipcMain.handle(IPC_RATE_MESSAGE, wrapHandler(IPC_RATE_MESSAGE, async (_e, arg: IpcRateMessageArg): Promise<RateResponse> => {
+    const base = getSettings().omniKeUrl
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/messages/rate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...arg, client: arg.client || 'desktop' }),
+      })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      return { ok: true, ...(data as Record<string, unknown>) }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  ipcMain.handle(IPC_RATE_TOOL_CALL, wrapHandler(IPC_RATE_TOOL_CALL, async (_e, arg: IpcRateToolCallArg): Promise<RateResponse> => {
+    const base = getSettings().omniKeUrl
+    // 按 tool_name 评最近一条（桌面拿不到 mcp.tool_calls.id）→ KE rate-recent 解析 call_id
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/tool-calls/rate-recent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(arg),
+      })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      return { ok: true, ...(data as Record<string, unknown>) }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  // === Bug 记忆库 (2026-05-28 phase A+) ===
+  //
+  // 老板痛点: bug 修了第二次还要修. 三个 endpoint 转发到 KE:
+  // - POST   /api/v1/mcp/bugs                老板手报 bug (或自动从最近日志归档)
+  // - GET    /api/v1/mcp/bugs?unfixed_only=  列表 (Bug 库 UI 抽屉拉)
+  // - PATCH  /api/v1/mcp/bugs/{bug_id}       标已修 / 编辑 root_cause/fix_recipe
+  //
+  // KE 不可达时返 ok:false 不抛, renderer 显 toast (跟 RATE 一致风格).
+  ipcMain.handle(IPC_REPORT_BUG, wrapHandler(IPC_REPORT_BUG, async (_e, arg: IpcReportBugArg): Promise<ReportBugResponse> => {
+    const base = getSettings().omniKeUrl
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/bugs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...arg, client: arg.client || 'desktop' }),
+      })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      return { ok: true, ...(data as Record<string, unknown>) }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  ipcMain.handle(IPC_LIST_BUGS, wrapHandler(IPC_LIST_BUGS, async (_e, arg: IpcListBugsArg = {}): Promise<ListBugsResponse> => {
+    const base = getSettings().omniKeUrl
+    const params = new URLSearchParams()
+    // 默认只看未修 (老板对话提示: "默认 unfixed_only=true")
+    const unfixedOnly = arg.unfixed_only !== false
+    params.set('unfixed_only', unfixedOnly ? 'true' : 'false')
+    if (arg.tags && arg.tags.length > 0) {
+      for (const t of arg.tags) params.append('tags', t)
+    }
+    if (typeof arg.limit === 'number') params.set('limit', String(arg.limit))
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/bugs?${params.toString()}`)
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      // KE 返 { bugs: [...] } 或直接数组, 容忍两种
+      const bugs = Array.isArray(data) ? data : (data as { bugs?: unknown }).bugs
+      return { ok: true, bugs: Array.isArray(bugs) ? (bugs as ListBugsResponse['bugs']) : [] }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  ipcMain.handle(IPC_UPDATE_BUG, wrapHandler(IPC_UPDATE_BUG, async (_e, arg: IpcUpdateBugArg): Promise<UpdateBugResponse> => {
+    const base = getSettings().omniKeUrl
+    const { bug_id, ...body } = arg
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/bugs/${encodeURIComponent(bug_id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      const bug = (data as { bug?: unknown }).bug ?? data
+      return { ok: true, bug: bug as UpdateBugResponse['bug'] }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
 }

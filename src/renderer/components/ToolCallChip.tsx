@@ -11,6 +11,8 @@ import {
 } from 'lucide-react'
 import type { ChatMessage } from '@shared/types'
 import { cn } from '@/lib/cn'
+import { BugReportButton } from './BugReportButton'
+import { ToolFeedback } from './ToolFeedback'
 
 /**
  * 切片 5: ToolCallChip 重设 + 多层 trace 渲染
@@ -43,6 +45,8 @@ interface Props {
   }
   /** 显式传 latency (ms), 覆盖根据 timestamp 自动算 */
   latencyMs?: number
+  /** Bug 报告: 这条 tool call 所属的 session_id (用于 🐛 按钮记账, 可空) */
+  sessionId?: string
 }
 
 interface TraceInfo {
@@ -99,8 +103,11 @@ export function ToolCallChip({
   messages,
   result,
   latencyMs,
+  sessionId,
 }: Props) {
   const [open, setOpen] = useState(false)
+  // Bug 报告 hover 状态 (跟 MessageBubble 同模式)
+  const [hover, setHover] = useState(false)
 
   // 找匹配的 tool_result
   const matchedResult = useMemo(() => {
@@ -128,53 +135,72 @@ export function ToolCallChip({
   }, [latencyMs, trace])
 
   return (
-    <div className="inline-flex flex-col items-start gap-1.5 max-w-2xl min-w-[14rem]">
+    <div
+      className="inline-flex flex-col items-start gap-1.5 max-w-2xl min-w-[14rem]"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
       {/* === 折叠态 chip === */}
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className={cn(
-          'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs transition-colors',
-          'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
-          'border border-claude-borderSoft dark:border-claude-borderSoftDark',
-          'hover:border-claude-accent dark:hover:border-claude-accentDark',
-          'text-claude-textSoft dark:text-claude-textSoftDark',
-        )}
-      >
-        {open ? (
-          <ChevronDown className="w-3 h-3 text-claude-textSoft dark:text-claude-textSoftDark" />
-        ) : (
-          <ChevronRight className="w-3 h-3 text-claude-textSoft dark:text-claude-textSoftDark" />
-        )}
-        <Wrench className="w-3 h-3 text-claude-accent dark:text-claude-accentDark" />
-        <span className="font-mono font-medium text-claude-text dark:text-claude-textDark">
-          {toolName}
-        </span>
-        {effectiveLatencyMs !== null && (
-          <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark font-mono">
-            {formatLatency(effectiveLatencyMs)}
+      <div className="inline-flex items-center gap-1.5 max-w-full">
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          className={cn(
+            'inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs transition-colors',
+            'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+            'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+            'hover:border-claude-accent dark:hover:border-claude-accentDark',
+            'text-claude-textSoft dark:text-claude-textSoftDark',
+          )}
+        >
+          {open ? (
+            <ChevronDown className="w-3 h-3 text-claude-textSoft dark:text-claude-textSoftDark" />
+          ) : (
+            <ChevronRight className="w-3 h-3 text-claude-textSoft dark:text-claude-textSoftDark" />
+          )}
+          <Wrench className="w-3 h-3 text-claude-accent dark:text-claude-accentDark" />
+          <span className="font-mono font-medium text-claude-text dark:text-claude-textDark">
+            {toolName}
           </span>
+          {effectiveLatencyMs !== null && (
+            <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark font-mono">
+              {formatLatency(effectiveLatencyMs)}
+            </span>
+          )}
+          <span className="text-claude-textWeak dark:text-claude-textWeakDark">·</span>
+          {status === 'pending' && (
+            <Loader2 className="w-3 h-3 animate-spinner-rotate text-claude-accent dark:text-claude-accentDark" />
+          )}
+          {status === 'completed' && (
+            <Check className="w-3 h-3 text-claude-success" strokeWidth={3} />
+          )}
+          {status === 'error' && <XCircle className="w-3 h-3 text-claude-error" />}
+          {trace && (
+            <span
+              className={cn(
+                'ml-1 text-[9px] px-1.5 py-0.5 rounded-full font-semibold',
+                'bg-claude-accentBg dark:bg-claude-accentBgDark',
+                'text-claude-accent dark:text-claude-accentDark',
+              )}
+            >
+              LLM
+            </span>
+          )}
+        </button>
+        {/* 工具级反馈 👍👎: 跑完才出（pending 时评没意义）→ KE 按 tool_name 评最近一条 */}
+        {status !== 'pending' && (
+          <ToolFeedback toolName={toolName} visible={hover} />
         )}
-        <span className="text-claude-textWeak dark:text-claude-textWeakDark">·</span>
-        {status === 'pending' && (
-          <Loader2 className="w-3 h-3 animate-spinner-rotate text-claude-accent dark:text-claude-accentDark" />
+        {/* Bug 报告: hover tool chip 时浮出, 单独路径 (tool 失败往往是另一种 bug 模式) */}
+        {sessionId && (
+          <BugReportButton
+            sessionId={sessionId}
+            toolUseId={toolUseId}
+            visible={hover}
+            contextLabel={`ToolCallChip · ${toolName}`}
+          />
         )}
-        {status === 'completed' && (
-          <Check className="w-3 h-3 text-claude-success" strokeWidth={3} />
-        )}
-        {status === 'error' && <XCircle className="w-3 h-3 text-claude-error" />}
-        {trace && (
-          <span
-            className={cn(
-              'ml-1 text-[9px] px-1.5 py-0.5 rounded-full font-semibold',
-              'bg-claude-accentBg dark:bg-claude-accentBgDark',
-              'text-claude-accent dark:text-claude-accentDark',
-            )}
-          >
-            LLM
-          </span>
-        )}
-      </button>
+      </div>
 
       {/* === 展开态 === */}
       {open && (

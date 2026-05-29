@@ -114,6 +114,141 @@ export interface IpcCancelArg { session_id: string }
 export interface IpcDecideGateArg { short_id: string; decision: 'approved' | 'rejected'; note?: string }
 export interface IpcUploadFileArg { session_id: string; file: { name: string; type: string; data: ArrayBuffer } }
 
+// === 反馈飞轮 (2026-05-28 phase A) ===
+// 老板对一条 AI 消息打 👍/👎, 后端落 mcp.message_ratings
+export type MessageRating = 'good' | 'bad'
+export type MessageRatingCategory =
+  | 'prompt_bad'
+  | 'tradeoff_wrong'
+  | 'factual_error'
+  | 'tone_off'
+  | 'wrong_tool'
+  | 'incomplete'
+  | 'other'
+
+export interface IpcRateMessageArg {
+  session_id: string
+  message_id: string
+  rating: MessageRating
+  category?: MessageRatingCategory
+  note?: string
+  // 4096 字符截断后的消息正文 (KE 需要存原文做 codify pattern)
+  message_text_snapshot?: string
+  // 这条消息里关联的 tool_use_id 列表 (renderer 能收集就传, 不强求)
+  tool_use_ids?: string[]
+  // 'desktop' (本 Electron) / 'web' (frontend /chat) / 'remote' (orch);
+  // main 端默认填 'desktop', renderer 不用传
+  client?: 'desktop' | 'web' | 'remote'
+}
+
+export interface IpcRateToolCallArg {
+  // 按 tool_name 评最近一条调用（桌面拿不到 mcp.tool_calls.id，tool_use_id 跟它无链）
+  tool_name: string
+  rating: MessageRating
+  category?: MessageRatingCategory
+  note?: string
+}
+
+// KE 后端响应统一格式
+export interface RateResponse {
+  ok: boolean
+  // 重复打分时 KE 返 replaced=true (覆盖了旧记录)
+  replaced?: boolean
+  // 不可达/失败时
+  error?: string
+  detail?: string
+}
+
+// === Bug 记忆库 (2026-05-28 phase A+) ===
+// 老板痛点: bug 修了第二次还要修. desktop 端三件套:
+// 1. 全局日志捕获 (client_logs) - 自动批量推 KE
+// 2. 🐛 报 bug 按钮 + Bug 库 UI - 老板一键标 bug, 看历史
+// 3. 启动期 Claude inject 未修 bug 列表 (--append-system-prompt) 主动避坑
+
+export type BugTag =
+  | 'ui'
+  | 'ipc'
+  | 'ke'
+  | 'claude'
+  | 'electron'
+  | 'data'
+  | 'other'
+
+export interface BugRecord {
+  bug_id: string
+  title: string
+  symptom: string
+  trigger_conditions?: string
+  tags?: BugTag[]
+  root_cause?: string
+  fix_recipe?: string
+  fix_applied: boolean
+  occurrences: number
+  first_seen: string
+  last_seen: string
+  client_log_ids?: string[]
+}
+
+export interface IpcReportBugArg {
+  title: string
+  symptom: string
+  trigger_conditions?: string
+  tags?: BugTag[]
+  // MVP 先留空, 后期可扩展自动从最近 30s 日志抽
+  client_log_ids?: string[]
+  // 'desktop' / 'web' / 'remote'; main 端默认填 'desktop'
+  client?: 'desktop' | 'web' | 'remote'
+  // 报 bug 时正在打开的 session_id (可空)
+  session_id?: string
+  // 报 bug 时关联的 message_id / tool_use_id (可空)
+  message_id?: string
+  tool_use_id?: string
+}
+
+export interface IpcListBugsArg {
+  // 默认 true: 只看未修
+  unfixed_only?: boolean
+  // 多 tag OR 过滤; 不传 = 全部
+  tags?: BugTag[]
+  // 默认 50
+  limit?: number
+}
+
+export interface IpcUpdateBugArg {
+  bug_id: string
+  // 任意子集; 至少传一个
+  fix_applied?: boolean
+  root_cause?: string
+  fix_recipe?: string
+  title?: string
+  symptom?: string
+  trigger_conditions?: string
+  tags?: BugTag[]
+}
+
+export interface ReportBugResponse {
+  ok: boolean
+  bug_id?: string
+  // 重复 title+symptom 时 KE 返 deduped=true (occurrences++)
+  deduped?: boolean
+  error?: string
+  detail?: string
+}
+
+export interface ListBugsResponse {
+  ok: boolean
+  bugs?: BugRecord[]
+  error?: string
+  detail?: string
+}
+
+export interface UpdateBugResponse {
+  ok: boolean
+  bug?: BugRecord
+  error?: string
+  detail?: string
+}
+
 // Main → Renderer (push via webContents.send)
 export type RendererPushEvent =
   | { kind: 'session_opened'; session: SessionState; history: ChatMessage[] }

@@ -44,8 +44,11 @@ export function createMainWindow(): BrowserWindow {
   } else {
     const indexPath = path.join(appRoot, 'dist-renderer', 'index.html')
     win.loadFile(indexPath)
-    // 生产模式临时开 devtools 让老板看 renderer console 错，验证 OK 后下版删
-    win.webContents.openDevTools({ mode: 'detach' })
+    // 生产模式默认不开 devtools。需要排查 renderer console 时，
+    // 启动加 OMNI_DEVTOOLS=1 临时打开（不用重新打包）。
+    if (process.env.OMNI_DEVTOOLS === '1') {
+      win.webContents.openDevTools({ mode: 'detach' })
+    }
   }
 
   return win

@@ -1,0 +1,974 @@
+// src/main/analytics-queries.ts
+//
+// 原生分析界面 MVP (蓝图 §6 看见+决策, 2026-06-02) 取数层.
+//
+// 全部走 pg-client 直查 omni_vibe_db (只读为主, markHandled/markExpected 写).
+// schema 已就绪 (migration 034-037 expand schema 已 apply 到 live DB):
+//   - v_metric_rollup(platform,category,sku_id,sku_name,date,metric_name,row_count,value_sum,value_avg)
+//   - mvp_daily_metric(sku_id,date,metric_name,value,platform)
+//   - mvp_anomaly(... severity,delta_pct,handled,expected,as_of,baseline_value,today_value,platform) JOIN mvp_sku 取 name
+//   - mvp_expected_event(sku_id,metric_name,platform,rule_id,start_date,end_date,reason)
+//   - mcp.improvement_proposals(mode='analysis' 是另一 agent 写的分析侧提议)
+//
+// fail-open 哲学: 查不到返空数组 / 空序列, 不抛 (handler 层再兜一层 try/catch).
+
+import { getPgPool } from './pg-client'
+import type {
+  AnalyticsGlobalHealthResult, MetricSeries,
+  AnalyticsAnomaliesResult, AnomalyCard,
+  AnalyticsDrilldownResult, DrilldownPlatformNode, DrilldownCategoryNode, DrilldownSkuNode,
+  AnalyticsProposalsResult, ProposalCard,
+  AnalyticsMutateResult,
+  AnalyticsRange, AnalyticsFilter,
+  AnalyticsDimensionsResult,
+  AnalyticsKpiSnapshotResult, MetricKpi,
+  AnalyticsMetricSeriesResult, MetricTrend, TrendPoint,
+  AnalyticsDrilldownDeepArg, AnalyticsDrilldownDeepResult, DrilldownNode,
+  AnalyticsFunnelResult, FunnelStage,
+  AnalyticsRankArg, AnalyticsRankResult, RankRow,
+  AnalyticsFiveAResult, FiveALayer,
+  AnalyticsAssetPerfResult, AssetPerfRow,
+} from '@shared/types'
+
+const num = (v: unknown): number => {
+  const n = typeof v === 'string' ? parseFloat(v) : (v as number)
+  return Number.isFinite(n) ? n : 0
+}
+const numOrNull = (v: unknown): number | null => {
+  if (v === null || v === undefined) return null
+  const n = typeof v === 'string' ? parseFloat(v) : (v as number)
+  return Number.isFinite(n) ? n : null
+}
+const iso = (v: unknown): string | null => {
+  if (!v) return null
+  if (v instanceof Date) return v.toISOString()
+  return String(v)
+}
+// date 列返回的是 Date (pg 自动转), 但只要 YYYY-MM-DD; 折线 x 轴用这格式
+const dateStr = (v: unknown): string => {
+  if (v instanceof Date) {
+    const y = v.getUTCFullYear()
+    const m = String(v.getUTCMonth() + 1).padStart(2, '0')
+    const d = String(v.getUTCDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
+  return String(v ?? '')
+}
+
+// 关键指标白名单: gmv_paid 必有, 有则带毛利/ROI/订单相关.
+// 顺序即图例展示顺序; 实际只画 mvp_daily_metric 里真有数据的那几条.
+const HEALTH_METRICS = [
+  'gmv_paid', 'orders', 'buyers', 'customer_price',
+  'marketing_gmv', 'ad_cost_ratio', 'refund_amount',
+]
+
+/**
+ * 1) 全局健康趋势: 近 days 天, 关键指标按日聚合 (跨 sku sum) 的多条时间序列.
+ *    每条序列带 as_of (该指标 max(date)) 给 freshness 标用.
+ */
+export async function globalHealth(
+  days: number, platform: string,
+): Promise<AnalyticsGlobalHealthResult> {
+  const pool = getPgPool()
+  // 单查: 近 days 天, 白名单指标, 按 (metric_name, date) sum value (跨 sku 汇总全局大盘)
+  const r = await pool.query<{ metric_name: string; date: Date; value_sum: string }>(
+    `SELECT metric_name, date, SUM(value) AS value_sum
+       FROM mvp_daily_metric
+      WHERE platform = $1
+        AND metric_name = ANY($2)
+        AND date >= CURRENT_DATE - ($3::int - 1)
+      GROUP BY metric_name, date
+      ORDER BY metric_name, date`,
+    [platform, HEALTH_METRICS, days],
+  )
+  // 每指标的 as_of = 该指标全局 max(date) (可能超出 days 窗口, 表明最新数据何时)
+  const asOfRows = await pool.query<{ metric_name: string; as_of: Date }>(
+    `SELECT metric_name, MAX(date) AS as_of
+       FROM mvp_daily_metric
+      WHERE platform = $1 AND metric_name = ANY($2)
+      GROUP BY metric_name`,
+    [platform, HEALTH_METRICS],
+  )
+  const asOfMap = new Map<string, string | null>()
+  for (const row of asOfRows.rows) asOfMap.set(row.metric_name, iso(row.as_of))
+
+  const byMetric = new Map<string, MetricSeries>()
+  for (const row of r.rows) {
+    let s = byMetric.get(row.metric_name)
+    if (!s) {
+      s = { metric_name: row.metric_name, as_of: asOfMap.get(row.metric_name) ?? null, points: [] }
+      byMetric.set(row.metric_name, s)
+    }
+    s.points.push({ date: dateStr(row.date), value: num(row.value_sum) })
+  }
+  // 按白名单顺序输出 (有数据的才进)
+  const series: MetricSeries[] = HEALTH_METRICS
+    .map((m) => byMetric.get(m))
+    .filter((s): s is MetricSeries => !!s && s.points.length > 0)
+
+  return { ok: true, platform, days, series }
+}
+
+/**
+ * 2) 异动卡片: 未处理 + 未 expected, 按 severity (critical>warning>info) + detected_at DESC.
+ *    JOIN mvp_sku 取 name. as_of 给"过期置灰"判断用 (as_of 超 24h).
+ */
+export async function anomalies(limit: number): Promise<AnalyticsAnomaliesResult> {
+  const pool = getPgPool()
+  const r = await pool.query(
+    `SELECT a.id, a.sku_id, s.name AS sku_name, a.severity, a.metric_name,
+            a.rule_id, a.description, a.delta_pct, a.detected_at, a.as_of,
+            a.platform, a.baseline_value, a.today_value, a.expected
+       FROM mvp_anomaly a
+       LEFT JOIN mvp_sku s ON s.id = a.sku_id
+      WHERE a.handled = false AND a.expected = false
+      ORDER BY CASE a.severity
+                 WHEN 'critical' THEN 0
+                 WHEN 'warning'  THEN 1
+                 WHEN 'info'     THEN 2
+                 ELSE 3 END,
+               a.detected_at DESC
+      LIMIT $1`,
+    [limit],
+  )
+  const list: AnomalyCard[] = r.rows.map((row) => ({
+    id: Number(row.id),
+    sku_id: row.sku_id,
+    sku_name: row.sku_name ?? null,
+    severity: row.severity ?? null,
+    metric_name: row.metric_name ?? null,
+    rule_id: row.rule_id ?? null,
+    description: row.description ?? null,
+    delta_pct: numOrNull(row.delta_pct),
+    detected_at: iso(row.detected_at) || '',
+    as_of: iso(row.as_of),
+    platform: row.platform ?? null,
+    baseline_value: numOrNull(row.baseline_value),
+    today_value: numOrNull(row.today_value),
+    expected: row.expected === true,
+  }))
+  return { ok: true, anomalies: list }
+}
+
+/**
+ * 3) 平台→品类→sku 下钻: v_metric_rollup 近 days 天某指标的层级聚合.
+ *    先抖音 (platform 参数默认 douyin). 返嵌套树 (一层一层展开).
+ */
+export async function drilldown(
+  metricName: string, days: number, platform: string,
+): Promise<AnalyticsDrilldownResult> {
+  const pool = getPgPool()
+  const r = await pool.query<{
+    platform: string; category: string | null; sku_id: string; sku_name: string | null
+    value_sum: string; row_count: string
+  }>(
+    `SELECT platform, category, sku_id, sku_name,
+            SUM(value_sum) AS value_sum, SUM(row_count) AS row_count
+       FROM v_metric_rollup
+      WHERE platform = $1
+        AND metric_name = $2
+        AND date >= CURRENT_DATE - ($3::int - 1)
+      GROUP BY platform, category, sku_id, sku_name
+      ORDER BY SUM(value_sum) DESC`,
+    [platform, metricName, days],
+  )
+  const asOfRow = await pool.query<{ as_of: Date }>(
+    `SELECT MAX(date) AS as_of FROM v_metric_rollup WHERE platform = $1 AND metric_name = $2`,
+    [platform, metricName],
+  )
+  const asOf = iso(asOfRow.rows[0]?.as_of)
+
+  // 聚成 platform → category → sku 树
+  const platMap = new Map<string, DrilldownPlatformNode>()
+  for (const row of r.rows) {
+    const p = row.platform
+    let pNode = platMap.get(p)
+    if (!pNode) {
+      pNode = { platform: p, value_sum: 0, row_count: 0, categories: [] }
+      platMap.set(p, pNode)
+    }
+    const catName = row.category || '未分类'
+    let cNode = pNode.categories.find((c) => c.category === catName)
+    if (!cNode) {
+      cNode = { category: catName, value_sum: 0, row_count: 0, skus: [] }
+      pNode.categories.push(cNode)
+    }
+    const sku: DrilldownSkuNode = {
+      sku_id: row.sku_id,
+      sku_name: row.sku_name ?? null,
+      value_sum: num(row.value_sum),
+      row_count: num(row.row_count),
+    }
+    cNode.skus.push(sku)
+    cNode.value_sum += sku.value_sum
+    cNode.row_count += sku.row_count
+    pNode.value_sum += sku.value_sum
+    pNode.row_count += sku.row_count
+  }
+  // category 内 sku 已按 value_sum DESC (查询级), category 也按 value_sum DESC 排
+  const platforms = Array.from(platMap.values())
+  for (const p of platforms) p.categories.sort((a, b) => b.value_sum - a.value_sum)
+  platforms.sort((a, b) => b.value_sum - a.value_sum)
+
+  return { ok: true, metric_name: metricName, days, as_of: asOf, platforms }
+}
+
+/**
+ * 4) 诊断官改进建议 (分析侧): mcp.improvement_proposals where mode='analysis' and status='open',
+ *    按 priority DESC. mode='analysis' 是另一 agent 在写; 没数据 → 空数组 (空态).
+ */
+export async function proposals(limit: number): Promise<AnalyticsProposalsResult> {
+  const pool = getPgPool()
+  const r = await pool.query(
+    `SELECT id, mode, source, title, observation, hypothesis, priority, priority_reason,
+            confidence, sample_size, occurrences, status, first_seen_at, last_seen_at
+       FROM mcp.improvement_proposals
+      WHERE mode = 'analysis' AND status = 'open'
+      ORDER BY priority DESC, last_seen_at DESC
+      LIMIT $1`,
+    [limit],
+  )
+  const list: ProposalCard[] = r.rows.map((row) => ({
+    id: String(row.id),
+    mode: row.mode,
+    source: row.source,
+    title: row.title,
+    observation: row.observation,
+    hypothesis: row.hypothesis ?? null,
+    priority: num(row.priority),
+    priority_reason: row.priority_reason ?? null,
+    confidence: row.confidence,
+    sample_size: Number(row.sample_size) || 0,
+    occurrences: Number(row.occurrences) || 0,
+    status: row.status,
+    first_seen_at: iso(row.first_seen_at) || '',
+    last_seen_at: iso(row.last_seen_at) || '',
+  }))
+  return { ok: true, proposals: list }
+}
+
+/**
+ * 5a) 异动"已处理": UPDATE mvp_anomaly SET handled=true, handled_at=now().
+ */
+export async function markHandled(id: number): Promise<AnalyticsMutateResult> {
+  const pool = getPgPool()
+  const r = await pool.query(
+    `UPDATE mvp_anomaly SET handled = true, handled_at = NOW() WHERE id = $1`,
+    [id],
+  )
+  if (r.rowCount === 0) return { ok: false, error: 'not_found' }
+  return { ok: true }
+}
+
+/**
+ * 5b) 异动"这是预期": UPDATE mvp_anomaly SET expected=true + INSERT mvp_expected_event
+ *     (取该异常的 sku_id/metric_name/platform/rule_id, start=今天, end=今天+days).
+ *     单事务: 标 expected 的同时登记预期窗口, 让之后同 sku/metric 不再误报异动.
+ */
+export async function markExpected(
+  id: number, reason: string | undefined, days: number,
+): Promise<AnalyticsMutateResult> {
+  const pool = getPgPool()
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const upd = await client.query<{
+      sku_id: string; metric_name: string | null; platform: string | null; rule_id: string | null
+    }>(
+      `UPDATE mvp_anomaly SET expected = true
+        WHERE id = $1
+        RETURNING sku_id, metric_name, platform, rule_id`,
+      [id],
+    )
+    if (upd.rowCount === 0) {
+      await client.query('ROLLBACK')
+      return { ok: false, error: 'not_found' }
+    }
+    const row = upd.rows[0]
+    await client.query(
+      `INSERT INTO mvp_expected_event
+         (sku_id, metric_name, platform, rule_id, start_date, end_date, reason)
+       VALUES ($1, $2, $3, $4, CURRENT_DATE, CURRENT_DATE + ($5::int), $6)`,
+      [
+        row.sku_id, row.metric_name, row.platform || 'douyin', row.rule_id,
+        Math.max(0, days), reason || null,
+      ],
+    )
+    await client.query('COMMIT')
+    return { ok: true }
+  } catch (e) {
+    try { await client.query('ROLLBACK') } catch { /* swallow */ }
+    return { ok: false, error: (e as Error).message }
+  } finally {
+    client.release()
+  }
+}
+
+// ============================================================================
+// 桌面分析面 2.0 — 强可视化 BI 取数 (蓝图 §6, 2026-06-03)
+// ============================================================================
+//
+// 共享契约: 落库表 mvp_daily_metric(sku_id,date,metric_name,value,platform);
+// 全店行 sku_id='_SHOP_'; platform='douyin'. 同行 mvp_industry_benchmark.
+// 口径: 金额已 ÷100 入库 (这里不再换算); rate/sov/占比存 0-1; rank 越小越好.
+//
+// 全部 fail-open: 查不到返 0/空, 不抛 (handler 再兜一层 try/catch).
+
+const SHOP_SENTINEL = '_SHOP_'
+
+// --- metric 元数据: 中文名 / 单位 / 聚合方式 / 越小越好 ---
+// 没列到的 metric 用 fallback (metric_name 本身 + sum + '').
+interface MetricMeta {
+  label: string
+  unit: string
+  agg: 'sum' | 'latest' | 'avg'
+  lower_is_better?: boolean
+}
+const METRIC_META: Record<string, MetricMeta> = {
+  // 金额/计数类 → sum
+  gmv_paid: { label: '支付金额', unit: '元', agg: 'sum' },
+  gmv: { label: '成交金额', unit: '元', agg: 'sum' },
+  buyer_count: { label: '支付买家数', unit: '人', agg: 'sum' },
+  buyers: { label: '买家数', unit: '人', agg: 'sum' },
+  orders: { label: '订单数', unit: '单', agg: 'sum' },
+  product_click_uv: { label: '商品点击人数', unit: '人', agg: 'sum' },
+  product_show_uv: { label: '商品曝光人数', unit: '人', agg: 'sum' },
+  marketing_gmv: { label: '营销 GMV', unit: '元', agg: 'sum' },
+  marketing_orders: { label: '营销订单', unit: '单', agg: 'sum' },
+  marketing_buyers: { label: '营销买家', unit: '人', agg: 'sum' },
+  marketing_exposure: { label: '营销曝光', unit: '次', agg: 'sum' },
+  refund_amount: { label: '退款金额', unit: '元', agg: 'sum', lower_is_better: true },
+  refund_orders: { label: '退款订单', unit: '单', agg: 'sum', lower_is_better: true },
+  gmv_paid_card_7d: { label: '7日支付金额(看板)', unit: '元', agg: 'latest' },
+  uv_card_show_7d: { label: '7日曝光人数(看板)', unit: '人', agg: 'latest' },
+  // 比率类 → latest/avg, 单位 %
+  pay_conversion: { label: '支付转化率', unit: '%', agg: 'latest' },
+  pay_conversion_card_7d: { label: '7日支付转化率', unit: '%', agg: 'latest' },
+  ad_cost_ratio: { label: '广告成本占比', unit: '%', agg: 'latest', lower_is_better: true },
+  refund_rate: { label: '退款率', unit: '%', agg: 'latest', lower_is_better: true },
+  search_sov: { label: '搜索声量份额', unit: '%', agg: 'latest' },
+  asset_5a_a3_inflow_rate: { label: 'A3 流入率', unit: '%', agg: 'latest' },
+  asset_5a_a3_cover: { label: 'A3 覆盖率', unit: '%', agg: 'latest' },
+  customer_price: { label: '客单价', unit: '元', agg: 'latest' },
+  // 评分类 → latest, 单位 分
+  experience_score: { label: '体验分', unit: '分', agg: 'latest' },
+  experience_product: { label: '商品体验分', unit: '分', agg: 'latest' },
+  experience_goods_score: { label: '商品体验分', unit: '分', agg: 'latest' },
+  experience_logistics: { label: '物流体验分', unit: '分', agg: 'latest' },
+  experience_logistics_score: { label: '物流体验分', unit: '分', agg: 'latest' },
+  experience_service: { label: '服务体验分', unit: '分', agg: 'latest' },
+  experience_service_score: { label: '服务体验分', unit: '分', agg: 'latest' },
+  // 5A 资产 → latest (存量快照)
+  asset_5a_total: { label: '5A 总资产', unit: '人', agg: 'latest' },
+  asset_5a_a1: { label: 'A1 认知', unit: '人', agg: 'latest' },
+  asset_5a_a2: { label: 'A2 吸引', unit: '人', agg: 'latest' },
+  asset_5a_a3: { label: 'A3 问询', unit: '人', agg: 'latest' },
+  asset_5a_a4: { label: 'A4 行动', unit: '人', agg: 'latest' },
+  asset_5a_a5: { label: 'A5 拥护', unit: '人', agg: 'latest' },
+  asset_5a_day_added: { label: '5A 日增', unit: '人', agg: 'sum' },
+  asset_5a_day_loss: { label: '5A 日流失', unit: '人', agg: 'sum', lower_is_better: true },
+  // 排名类 → latest, 越小越好
+  industry_rank: { label: '行业排名', unit: '名', agg: 'latest', lower_is_better: true },
+  industry_rank_5a: { label: '5A 行业排名', unit: '名', agg: 'latest', lower_is_better: true },
+  industry_rank_diff: { label: '行业排名变化', unit: '名', agg: 'latest' },
+  search_brand_rank: { label: '搜索品牌排名', unit: '名', agg: 'latest', lower_is_better: true },
+  gmv_share_best_selling: { label: '爆款 GMV 占比', unit: '%', agg: 'latest' },
+  gmv_share_normal: { label: '常规款 GMV 占比', unit: '%', agg: 'latest' },
+}
+function metaOf(metric: string): MetricMeta {
+  return METRIC_META[metric] || { label: metric, unit: '', agg: 'sum' }
+}
+// 单位 % 的指标 (存 0-1) 在展示前 ×100; 这里取数层只返原始值, UI 按 unit 自行格式化.
+
+// --- 时间窗解析: preset → [start, end] (含两端, YYYY-MM-DD) ---
+function ymd(d: Date): string {
+  const y = d.getUTCFullYear()
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${dd}`
+}
+function resolveRange(range: AnalyticsRange): { start: string; end: string; days: number } {
+  const today = new Date()
+  const todayStr = ymd(today)
+  if (range.preset === 'custom' && range.start && range.end) {
+    const s = new Date(range.start + 'T00:00:00Z')
+    const e = new Date(range.end + 'T00:00:00Z')
+    const days = Math.max(1, Math.round((e.getTime() - s.getTime()) / 86_400_000) + 1)
+    return { start: range.start, end: range.end, days }
+  }
+  if (range.preset === 'today') {
+    return { start: todayStr, end: todayStr, days: 1 }
+  }
+  if (range.preset === 'this_month') {
+    const first = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1))
+    const days = Math.round((today.getTime() - first.getTime()) / 86_400_000) + 1
+    return { start: ymd(first), end: todayStr, days }
+  }
+  const n = range.preset === '30d' ? 30 : 7
+  const start = new Date(today.getTime() - (n - 1) * 86_400_000)
+  return { start: ymd(start), end: todayStr, days: n }
+}
+// 上一个等长窗口 (环比基准)
+function prevWindow(start: string, days: number): { start: string; end: string } {
+  const s = new Date(start + 'T00:00:00Z')
+  const prevEnd = new Date(s.getTime() - 86_400_000)
+  const prevStart = new Date(prevEnd.getTime() - (days - 1) * 86_400_000)
+  return { start: ymd(prevStart), end: ymd(prevEnd) }
+}
+// 去年同期窗口 (同比基准)
+function yoyWindow(start: string, end: string): { start: string; end: string } {
+  const shift = (d: string) => {
+    const dt = new Date(d + 'T00:00:00Z')
+    dt.setUTCFullYear(dt.getUTCFullYear() - 1)
+    return ymd(dt)
+  }
+  return { start: shift(start), end: shift(end) }
+}
+
+// SQL 聚合表达式 (按 agg 模式选): sum / latest(最后一天) / avg
+function aggSql(agg: 'sum' | 'latest' | 'avg'): string {
+  if (agg === 'sum') return 'COALESCE(SUM(value), 0)'
+  if (agg === 'avg') return 'COALESCE(AVG(value), 0)'
+  // latest: 取窗口内 max(date) 那行 value (用 DISTINCT ON 在外层做; 这里返 avg 兜底用不到)
+  return 'COALESCE(AVG(value), 0)'
+}
+
+// 给单 metric 在 [start,end] 窗口内的聚合标量 (按 agg 模式). filter 决定 sku 维度.
+async function metricScalar(
+  metric: string, start: string, end: string, platform: string,
+  filter: AnalyticsFilter | undefined, agg: 'sum' | 'latest' | 'avg',
+): Promise<number | null> {
+  const pool = getPgPool()
+  const skuId = filter?.sku_id
+  // category 过滤需 join mvp_sku (sku_id != _SHOP_ 才有 category)
+  const cat = filter?.category
+  if (agg === 'latest') {
+    // 取窗口内最后一天的值 (跨 sku 时 sum 当天所有 sku, 单 sku 时就那一行)
+    const r = await pool.query<{ v: string }>(
+      `WITH last_day AS (
+         SELECT MAX(date) AS d FROM mvp_daily_metric
+          WHERE metric_name = $1 AND platform = $2
+            AND date BETWEEN $3 AND $4
+            ${skuId ? 'AND sku_id = $5' : ''}
+       )
+       SELECT COALESCE(SUM(m.value), 0) AS v
+         FROM mvp_daily_metric m
+         ${cat && !skuId ? 'JOIN mvp_sku s ON s.id = m.sku_id' : ''}
+        WHERE m.metric_name = $1 AND m.platform = $2
+          AND m.date = (SELECT d FROM last_day)
+          ${skuId ? 'AND m.sku_id = $5' : ''}
+          ${cat && !skuId ? 'AND s.category = $5' : ''}`,
+      skuId ? [metric, platform, start, end, skuId] : (cat ? [metric, platform, start, end, cat] : [metric, platform, start, end]),
+    )
+    const v = r.rows[0]?.v
+    return v == null ? null : num(v)
+  }
+  // sum / avg
+  let sql = `SELECT ${aggSql(agg)} AS v
+               FROM mvp_daily_metric m
+               ${cat && !skuId ? 'JOIN mvp_sku s ON s.id = m.sku_id' : ''}
+              WHERE m.metric_name = $1 AND m.platform = $2
+                AND m.date BETWEEN $3 AND $4`
+  const params: unknown[] = [metric, platform, start, end]
+  if (skuId) { sql += ` AND m.sku_id = $${params.length + 1}`; params.push(skuId) }
+  if (cat && !skuId) { sql += ` AND s.category = $${params.length + 1}`; params.push(cat) }
+  const r = await pool.query<{ v: string }>(sql, params)
+  const v = r.rows[0]?.v
+  return v == null ? null : num(v)
+}
+
+/**
+ * D1) 维度选项: 筛选器下拉用. platform / category / sku 实际可选值.
+ */
+export async function dimensions(): Promise<AnalyticsDimensionsResult> {
+  const pool = getPgPool()
+  const [plat, cats, skus] = await Promise.all([
+    pool.query<{ platform: string }>(
+      `SELECT DISTINCT platform FROM mvp_daily_metric WHERE platform IS NOT NULL ORDER BY platform`,
+    ),
+    pool.query<{ category: string }>(
+      `SELECT DISTINCT category FROM mvp_sku WHERE category IS NOT NULL AND category <> '' ORDER BY category`,
+    ),
+    pool.query<{ sku_id: string; name: string | null }>(
+      `SELECT id AS sku_id, name FROM mvp_sku
+        WHERE status = 'active' AND id <> $1
+        ORDER BY in_focus_pool DESC NULLS LAST, name
+        LIMIT 200`,
+      [SHOP_SENTINEL],
+    ),
+  ])
+  return {
+    ok: true,
+    platforms: plat.rows.map((r) => r.platform),
+    categories: cats.rows.map((r) => r.category),
+    skus: skus.rows.map((r) => ({ sku_id: r.sku_id, name: r.name })),
+  }
+}
+
+// 读某 metric 在某日期的同行标杆 (mvp_industry_benchmark; category_id 缺省 _ALL_/空兜底)
+async function benchmarkOf(
+  metric: string, onOrBefore: string,
+): Promise<{ avg: number | null; top: number | null; pct: number | null; rank: number | null }> {
+  const pool = getPgPool()
+  const r = await pool.query<{
+    industry_avg: string | null; industry_top: string | null
+    percentile: string | null; industry_rank: number | null
+  }>(
+    `SELECT industry_avg, industry_top, percentile, industry_rank
+       FROM mvp_industry_benchmark
+      WHERE metric_name = $1 AND date <= $2
+      ORDER BY date DESC
+      LIMIT 1`,
+    [metric, onOrBefore],
+  )
+  const row = r.rows[0]
+  if (!row) return { avg: null, top: null, pct: null, rank: null }
+  return {
+    avg: numOrNull(row.industry_avg),
+    top: numOrNull(row.industry_top),
+    pct: numOrNull(row.percentile),
+    rank: row.industry_rank ?? null,
+  }
+}
+
+/**
+ * D2) 单值卡 (KPI snapshot): 每个 metric 当前窗口值 + 环比 + 同比 + 同行分位.
+ *     全店口径默认 sku_id='_SHOP_'; filter.sku_id 时单 SKU; category 时品类汇总.
+ */
+export async function kpiSnapshot(
+  metrics: string[], range: AnalyticsRange, filter: AnalyticsFilter | undefined,
+): Promise<AnalyticsKpiSnapshotResult> {
+  const platform = filter?.platform || 'douyin'
+  const { start, end, days } = resolveRange(range)
+  const prev = prevWindow(start, days)
+  const yoy = yoyWindow(start, end)
+  // 全店口径: filter 没指定 sku/category 时, 默认查 _SHOP_ 哨兵行
+  const effFilter: AnalyticsFilter = { ...filter, platform }
+  if (!effFilter.sku_id && !effFilter.category) effFilter.sku_id = SHOP_SENTINEL
+
+  const kpis: MetricKpi[] = []
+  for (const metric of metrics) {
+    const meta = metaOf(metric)
+    const [value, prevValue, yoyValue] = await Promise.all([
+      metricScalar(metric, start, end, platform, effFilter, meta.agg),
+      metricScalar(metric, prev.start, prev.end, platform, effFilter, meta.agg),
+      metricScalar(metric, yoy.start, yoy.end, platform, effFilter, meta.agg),
+    ])
+    // as_of: 该 metric 全局最新日
+    const asOfRow = await getPgPool().query<{ as_of: Date }>(
+      `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+      [metric, platform],
+    )
+    const asOf = iso(asOfRow.rows[0]?.as_of)
+    // 同行标杆只在全店口径下取 (单 SKU 没意义)
+    const bm = effFilter.sku_id === SHOP_SENTINEL
+      ? await benchmarkOf(metric, end)
+      : { avg: null, top: null, pct: null, rank: null }
+    const pct = (a: number | null, b: number | null): number | null => {
+      if (a == null || b == null || b === 0) return null
+      return (a - b) / Math.abs(b)
+    }
+    kpis.push({
+      metric_name: metric,
+      label: meta.label,
+      value,
+      unit: meta.unit,
+      agg: meta.agg,
+      as_of: asOf,
+      prev_value: prevValue,
+      mom_pct: pct(value, prevValue),
+      yoy_value: yoyValue,
+      yoy_pct: pct(value, yoyValue),
+      industry_avg: bm.avg,
+      industry_top: bm.top,
+      percentile: bm.pct,
+      industry_rank: bm.rank,
+      lower_is_better: !!meta.lower_is_better,
+    })
+  }
+  return { ok: true, kpis }
+}
+
+/**
+ * D3) 趋势线: 每个 metric 在窗口内日序列, 可叠加环比 (上窗口对齐) + 同比 (去年对齐)
+ *     + 同行基准线 (mvp_industry_benchmark 当日 avg/top).
+ */
+export async function metricSeries(
+  metrics: string[], range: AnalyticsRange, filter: AnalyticsFilter | undefined,
+  withCompare: boolean, withBenchmark: boolean,
+): Promise<AnalyticsMetricSeriesResult> {
+  const pool = getPgPool()
+  const platform = filter?.platform || 'douyin'
+  const { start, end, days } = resolveRange(range)
+  const prev = prevWindow(start, days)
+  const yoy = yoyWindow(start, end)
+  const effFilter: AnalyticsFilter = { ...filter, platform }
+  if (!effFilter.sku_id && !effFilter.category) effFilter.sku_id = SHOP_SENTINEL
+  const skuId = effFilter.sku_id
+  const cat = effFilter.category
+
+  // 按 metric 分别拉日序列 (用 dailyMapForMetric 保证不同 metric 不混)
+  const trends: MetricTrend[] = []
+  for (const metric of metrics) {
+    const meta = metaOf(metric)
+    const cur = await dailyMapForMetric(metric, start, end, platform, skuId, cat)
+    const prevMap = withCompare ? await dailyMapForMetric(metric, prev.start, prev.end, platform, skuId, cat) : null
+    const yoyMap = withCompare ? await dailyMapForMetric(metric, yoy.start, yoy.end, platform, skuId, cat) : null
+    const bmMap = withBenchmark ? await benchmarkDailyMap(metric, start, end) : null
+
+    // 窗口内每一天 (补齐缺日为 null), x 轴用当前窗口日期
+    const dates = enumerateDates(start, end)
+    const prevDates = enumerateDates(prev.start, prev.end)
+    const yoyDates = enumerateDates(yoy.start, yoy.end)
+    const points: TrendPoint[] = dates.map((d, i) => ({
+      date: d,
+      value: cur.has(d) ? cur.get(d)! : null,
+      prev: prevMap ? (prevMap.has(prevDates[i]) ? prevMap.get(prevDates[i])! : null) : undefined,
+      yoy: yoyMap ? (yoyMap.has(yoyDates[i]) ? yoyMap.get(yoyDates[i])! : null) : undefined,
+      industry_avg: bmMap ? (bmMap.avg.get(d) ?? null) : undefined,
+      industry_top: bmMap ? (bmMap.top.get(d) ?? null) : undefined,
+    }))
+    const asOfRow = await pool.query<{ as_of: Date }>(
+      `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+      [metric, platform],
+    )
+    trends.push({
+      metric_name: metric, label: meta.label, unit: meta.unit,
+      as_of: iso(asOfRow.rows[0]?.as_of), points,
+    })
+  }
+  return { ok: true, trends }
+}
+
+// 单 metric 日序列 (sum value), 返 Map<YYYY-MM-DD, number>
+async function dailyMapForMetric(
+  metric: string, start: string, end: string, platform: string,
+  skuId: string | undefined, cat: string | undefined,
+): Promise<Map<string, number>> {
+  const pool = getPgPool()
+  let sql = `SELECT m.date::text AS d, SUM(m.value) AS v
+               FROM mvp_daily_metric m
+               ${cat && !skuId ? 'JOIN mvp_sku s ON s.id = m.sku_id' : ''}
+              WHERE m.metric_name = $1 AND m.platform = $2
+                AND m.date BETWEEN $3 AND $4`
+  const params: unknown[] = [metric, platform, start, end]
+  if (skuId) { sql += ` AND m.sku_id = $${params.length + 1}`; params.push(skuId) }
+  if (cat && !skuId) { sql += ` AND s.category = $${params.length + 1}`; params.push(cat) }
+  sql += ' GROUP BY m.date ORDER BY m.date'
+  const r = await pool.query<{ d: string; v: string }>(sql, params)
+  const map = new Map<string, number>()
+  for (const row of r.rows) map.set(row.d.slice(0, 10), num(row.v))
+  return map
+}
+
+// 同行标杆日序列
+async function benchmarkDailyMap(
+  metric: string, start: string, end: string,
+): Promise<{ avg: Map<string, number>; top: Map<string, number> }> {
+  const pool = getPgPool()
+  const r = await pool.query<{ d: string; a: string | null; t: string | null }>(
+    `SELECT date::text AS d, industry_avg AS a, industry_top AS t
+       FROM mvp_industry_benchmark
+      WHERE metric_name = $1 AND date BETWEEN $2 AND $3`,
+    [metric, start, end],
+  )
+  const avg = new Map<string, number>()
+  const top = new Map<string, number>()
+  for (const row of r.rows) {
+    const d = row.d.slice(0, 10)
+    if (row.a != null) avg.set(d, num(row.a))
+    if (row.t != null) top.set(d, num(row.t))
+  }
+  return { avg, top }
+}
+
+// 枚举 [start,end] 每一天 (含两端)
+function enumerateDates(start: string, end: string): string[] {
+  const out: string[] = []
+  let cur = new Date(start + 'T00:00:00Z')
+  const e = new Date(end + 'T00:00:00Z')
+  let guard = 0
+  while (cur.getTime() <= e.getTime() && guard < 400) {
+    out.push(ymd(cur))
+    cur = new Date(cur.getTime() + 86_400_000)
+    guard++
+  }
+  return out
+}
+
+/**
+ * D4) 深度下钻: 一层一层 (platform → category → sku). level 决定返哪层节点,
+ *     parent 过滤上一层取值. sku 是叶子 (has_children=false).
+ */
+export async function drilldownDeep(arg: AnalyticsDrilldownDeepArg): Promise<AnalyticsDrilldownDeepResult> {
+  const pool = getPgPool()
+  const platform = arg.filter?.platform || 'douyin'
+  const { start, end } = resolveRange(arg.range)
+  const metric = arg.metric_name
+  // 用 mvp_daily_metric JOIN mvp_sku 拿 category/name (排除 _SHOP_ 哨兵, 它没 category)
+  let groupExpr: string
+  let labelExpr: string
+  if (arg.level === 'platform') { groupExpr = 'm.platform'; labelExpr = 'm.platform' }
+  else if (arg.level === 'category') { groupExpr = "COALESCE(NULLIF(s.category, ''), '未分类')"; labelExpr = groupExpr }
+  else { groupExpr = 'm.sku_id'; labelExpr = 's.name' }
+
+  let sql = `SELECT ${groupExpr} AS k, MAX(${labelExpr}) AS lbl,
+                    SUM(m.value) AS v_sum, AVG(m.value) AS v_avg, COUNT(*) AS rc
+               FROM mvp_daily_metric m
+               LEFT JOIN mvp_sku s ON s.id = m.sku_id
+              WHERE m.metric_name = $1 AND m.platform = $2
+                AND m.date BETWEEN $3 AND $4
+                AND m.sku_id <> $5`
+  const params: unknown[] = [metric, platform, start, end, SHOP_SENTINEL]
+  if (arg.parent?.category) {
+    sql += ` AND COALESCE(NULLIF(s.category, ''), '未分类') = $${params.length + 1}`
+    params.push(arg.parent.category)
+  }
+  sql += ` GROUP BY ${groupExpr} ORDER BY v_sum DESC NULLS LAST`
+  const r = await pool.query<{ k: string; lbl: string | null; v_sum: string; v_avg: string; rc: string }>(sql, params)
+
+  const total = r.rows.reduce((acc, row) => acc + num(row.v_sum), 0)
+  const nodes: DrilldownNode[] = r.rows.map((row) => ({
+    key: row.k ?? '未知',
+    label: arg.level === 'sku' ? (row.lbl || row.k || '未知') : (row.k || '未知'),
+    value_sum: num(row.v_sum),
+    value_avg: num(row.v_avg),
+    row_count: num(row.rc),
+    share: total > 0 ? num(row.v_sum) / total : 0,
+    has_children: arg.level !== 'sku',
+  }))
+  const asOfRow = await pool.query<{ as_of: Date }>(
+    `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+    [metric, platform],
+  )
+  return { ok: true, metric_name: metric, level: arg.level, as_of: iso(asOfRow.rows[0]?.as_of), total, nodes }
+}
+
+/**
+ * D5) 漏斗: 曝光人数 → 点击人数 → 支付买家数 (转化率逐级算). 全店口径.
+ *     缺某一级时该 stage value=null, step_rate 跳过.
+ */
+export async function funnel(
+  range: AnalyticsRange, filter: AnalyticsFilter | undefined,
+): Promise<AnalyticsFunnelResult> {
+  const platform = filter?.platform || 'douyin'
+  const { start, end } = resolveRange(range)
+  const effFilter: AnalyticsFilter = { ...filter, platform }
+  if (!effFilter.sku_id && !effFilter.category) effFilter.sku_id = SHOP_SENTINEL
+
+  const stageDefs: { key: string; label: string; metric: string }[] = [
+    { key: 'show', label: '商品曝光', metric: 'product_show_uv' },
+    { key: 'click', label: '商品点击', metric: 'product_click_uv' },
+    { key: 'pay', label: '支付买家', metric: 'buyer_count' },
+  ]
+  const stages: FunnelStage[] = []
+  let prevVal: number | null = null
+  let asOf: string | null = null
+  for (const def of stageDefs) {
+    const v = await metricScalar(def.metric, start, end, platform, effFilter, 'sum')
+    const asOfRow = await getPgPool().query<{ as_of: Date }>(
+      `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+      [def.metric, platform],
+    )
+    const a = iso(asOfRow.rows[0]?.as_of)
+    if (a && (!asOf || a < asOf)) asOf = a
+    const step = prevVal != null && prevVal > 0 && v != null ? v / prevVal : null
+    stages.push({ key: def.key, label: def.label, value: v, step_rate: step })
+    if (v != null && v > 0) prevVal = v
+  }
+  return { ok: true, as_of: asOf, stages }
+}
+
+/**
+ * D6) 排行榜: 某指标按 SKU 排序 (商品榜/货品结构). 排除 _SHOP_ 哨兵.
+ */
+export async function rank(arg: AnalyticsRankArg): Promise<AnalyticsRankResult> {
+  const pool = getPgPool()
+  const platform = arg.filter?.platform || 'douyin'
+  const { start, end } = resolveRange(arg.range)
+  const topN = arg.top_n && arg.top_n > 0 ? arg.top_n : 20
+  const cat = arg.filter?.category
+
+  let sql = `SELECT m.sku_id, MAX(s.name) AS name, SUM(m.value) AS v
+               FROM mvp_daily_metric m
+               LEFT JOIN mvp_sku s ON s.id = m.sku_id
+              WHERE m.metric_name = $1 AND m.platform = $2
+                AND m.date BETWEEN $3 AND $4
+                AND m.sku_id <> $5`
+  const params: unknown[] = [arg.metric_name, platform, start, end, SHOP_SENTINEL]
+  if (cat) { sql += ` AND s.category = $${params.length + 1}`; params.push(cat) }
+  sql += ` GROUP BY m.sku_id ORDER BY v DESC NULLS LAST LIMIT $${params.length + 1}`
+  params.push(topN)
+  const r = await pool.query<{ sku_id: string; name: string | null; v: string }>(sql, params)
+
+  // 总量 (含未进 top 的, 算占比用)
+  let totalSql = `SELECT SUM(m.value) AS v FROM mvp_daily_metric m
+                    LEFT JOIN mvp_sku s ON s.id = m.sku_id
+                   WHERE m.metric_name = $1 AND m.platform = $2
+                     AND m.date BETWEEN $3 AND $4 AND m.sku_id <> $5`
+  const totalParams: unknown[] = [arg.metric_name, platform, start, end, SHOP_SENTINEL]
+  if (cat) { totalSql += ` AND s.category = $${totalParams.length + 1}`; totalParams.push(cat) }
+  const totalRow = await pool.query<{ v: string }>(totalSql, totalParams)
+  const total = num(totalRow.rows[0]?.v)
+
+  const rows: RankRow[] = r.rows.map((row) => ({
+    sku_id: row.sku_id,
+    sku_name: row.name,
+    value: num(row.v),
+    share: total > 0 ? num(row.v) / total : 0,
+  }))
+  const asOfRow = await pool.query<{ as_of: Date }>(
+    `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+    [arg.metric_name, platform],
+  )
+  return { ok: true, metric_name: arg.metric_name, as_of: iso(asOfRow.rows[0]?.as_of), total, rows }
+}
+
+/**
+ * D7) 5A 人群分层: A1-A5 当前快照 + 环比 + 总资产 + 行业排名 + TOP20/50/100 标杆
+ *     + A3 蓄水专项 (覆盖率/流入率). 全店口径 (_SHOP_).
+ */
+export async function fiveA(
+  range: AnalyticsRange, filter: AnalyticsFilter | undefined,
+): Promise<AnalyticsFiveAResult> {
+  const pool = getPgPool()
+  const platform = filter?.platform || 'douyin'
+  const { start, end, days } = resolveRange(range)
+  const prev = prevWindow(start, days)
+  const layerDefs: { layer: string; label: string; metric: string }[] = [
+    { layer: 'a1', label: 'A1 认知', metric: 'asset_5a_a1' },
+    { layer: 'a2', label: 'A2 吸引', metric: 'asset_5a_a2' },
+    { layer: 'a3', label: 'A3 问询', metric: 'asset_5a_a3' },
+    { layer: 'a4', label: 'A4 行动', metric: 'asset_5a_a4' },
+    { layer: 'a5', label: 'A5 拥护', metric: 'asset_5a_a5' },
+  ]
+  const f: AnalyticsFilter = { platform, sku_id: SHOP_SENTINEL }
+  const layers: FiveALayer[] = []
+  let asOf: string | null = null
+  for (const def of layerDefs) {
+    const [v, pv] = await Promise.all([
+      metricScalar(def.metric, start, end, platform, f, 'latest'),
+      metricScalar(def.metric, prev.start, prev.end, platform, f, 'latest'),
+    ])
+    const delta = v != null && pv != null && pv !== 0 ? (v - pv) / Math.abs(pv) : null
+    layers.push({ layer: def.layer, label: def.label, value: v, prev_value: pv, delta_pct: delta })
+    const aRow = await pool.query<{ as_of: Date }>(
+      `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
+      [def.metric, platform],
+    )
+    const a = iso(aRow.rows[0]?.as_of)
+    if (a && (!asOf || a < asOf)) asOf = a
+  }
+  const [total, rankV, top20, top50, top100, a3cover, a3inflow] = await Promise.all([
+    metricScalar('asset_5a_total', start, end, platform, f, 'latest'),
+    metricScalar('industry_rank_5a', start, end, platform, f, 'latest'),
+    benchmarkOf('asset_5a_total_top20', end),
+    benchmarkOf('asset_5a_total_top50', end),
+    benchmarkOf('asset_5a_total_top100', end),
+    metricScalar('asset_5a_a3_cover', start, end, platform, f, 'latest'),
+    metricScalar('asset_5a_a3_inflow_rate', start, end, platform, f, 'latest'),
+  ])
+  // benchmark top 表存的是 industry_top 值 (该档门槛); 取 industry_top 兜 avg
+  const bmVal = (b: { top: number | null; avg: number | null }) => b.top ?? b.avg
+  return {
+    ok: true,
+    as_of: asOf,
+    layers,
+    total,
+    industry_rank: rankV != null ? Math.round(rankV) : null,
+    benchmark: { top20: bmVal(top20), top50: bmVal(top50), top100: bmVal(top100) },
+    a3_cover: a3cover,
+    a3_inflow_rate: a3inflow,
+  }
+}
+
+/**
+ * D8) 投后表现 ("哪套内容真带货" 榜): pipeline.assets ad_metrics 解 ROI/GMV/完播率.
+ *     ad_metrics 是 jsonb (record_ad_metrics 累积回传). LEFT JOIN mvp_sku 取 name.
+ */
+export async function assetPerf(limit: number): Promise<AnalyticsAssetPerfResult> {
+  const pool = getPgPool()
+  const r = await pool.query<{
+    id: string; sku_id: string | null; sku_name: string | null; kind: string | null
+    ad_metrics: Record<string, unknown> | null; created_at: Date | null
+  }>(
+    `SELECT a.id, a.sku_id, s.name AS sku_name, a.kind, a.ad_metrics, a.created_at
+       FROM pipeline.assets a
+       LEFT JOIN mvp_sku s ON s.id = a.sku_id
+      WHERE a.ad_metrics IS NOT NULL AND a.ad_metrics <> '{}'::jsonb
+      ORDER BY COALESCE((a.ad_metrics->>'roi')::numeric, 0) DESC NULLS LAST
+      LIMIT $1`,
+    [limit],
+  )
+  const pickNum = (m: Record<string, unknown> | null, ...keys: string[]): number | null => {
+    if (!m) return null
+    for (const k of keys) {
+      const v = m[k]
+      if (v != null) { const n = num(v); if (Number.isFinite(n)) return n }
+    }
+    return null
+  }
+  const rows: AssetPerfRow[] = r.rows.map((row) => ({
+    asset_id: String(row.id),
+    sku_id: row.sku_id,
+    sku_name: row.sku_name,
+    kind: row.kind,
+    roi: pickNum(row.ad_metrics, 'roi', 'ROI'),
+    gmv: pickNum(row.ad_metrics, 'gmv', 'gmv_paid', 'GMV'),
+    ctr: pickNum(row.ad_metrics, 'ctr', 'click_rate'),
+    cvr: pickNum(row.ad_metrics, 'cvr', 'conversion_rate'),
+    completion_rate: pickNum(row.ad_metrics, 'completion_rate', 'finish_rate', 'play_finish_rate'),
+    created_at: iso(row.created_at),
+  }))
+  return { ok: true, rows }
+}
+
+
+// ─────────────────────────── BI 2.0 通用维表读取 (14 张维表白名单) ───────────────────────────
+// 每表: orderBy(默认排序) + dateCol(latestOnly 用的日期列)。SELECT * 但表名走白名单、
+// orderBy 来自配置(非用户输入)、where 列名正则校验 + 值参数化 → 防 SQL 注入。
+const DIM_WHITELIST: Record<string, { orderBy: string; dateCol?: string }> = {
+  mvp_price_band_product:   { orderBy: 'rank ASC NULLS LAST', dateCol: 'date' },
+  mvp_crowd_big8_profile:   { orderBy: 'stage_idx ASC, cover_cnt DESC NULLS LAST', dateCol: 'date' },
+  mvp_author_daily_metric:  { orderBy: 'value DESC NULLS LAST', dateCol: 'date' },
+  mvp_search_keyword_rank:  { orderBy: 'rank ASC NULLS LAST', dateCol: 'stat_date_end' },
+  mvp_flow_source_metric:   { orderBy: 'value DESC NULLS LAST', dateCol: 'stat_date' },
+  mvp_industry_bestseller:  { orderBy: 'rank ASC', dateCol: 'snapshot_date' },
+  mvp_crowd_asset_trend:    { orderBy: 'date ASC', dateCol: 'date' },
+  mvp_live_room_rank:       { orderBy: 'rank ASC', dateCol: 'date' },
+  mvp_industry_author_rank: { orderBy: 'rank ASC', dateCol: 'snapshot_date' },
+  mvp_brand_keyword:        { orderBy: 'association_cnt DESC NULLS LAST', dateCol: 'date' },
+  mvp_shop_ticket:          { orderBy: 'create_date DESC NULLS LAST' },
+  mvp_compete_product:      { orderBy: 'rank ASC', dateCol: 'date' },
+  mvp_realtime_hotword:     { orderBy: 'rank ASC NULLS LAST', dateCol: 'date' },
+  mvp_industry_benchmark:   { orderBy: 'date DESC', dateCol: 'date' },
+}
+
+export async function dimTable(arg: {
+  table: string; latestOnly?: boolean; limit?: number; where?: Record<string, string | number>
+}): Promise<{ ok: boolean; table: string; columns: string[]; rows: Record<string, unknown>[]; error?: string }> {
+  const cfg = DIM_WHITELIST[arg.table]
+  if (!cfg) return { ok: false, table: arg.table, columns: [], rows: [], error: 'table_not_whitelisted' }
+  const pool = getPgPool()
+  const limit = arg.limit && arg.limit > 0 ? Math.min(arg.limit, 500) : 100
+  const params: unknown[] = []
+  const wh: string[] = []
+  if (arg.latestOnly && cfg.dateCol) {
+    wh.push(`${cfg.dateCol} = (SELECT MAX(${cfg.dateCol}) FROM ${arg.table})`)
+  }
+  if (arg.where) {
+    for (const [k, v] of Object.entries(arg.where)) {
+      if (/^[a-z_][a-z0-9_]*$/.test(k)) { params.push(v); wh.push(`${k} = $${params.length}`) }
+    }
+  }
+  let sql = `SELECT * FROM ${arg.table}`
+  if (wh.length) sql += ' WHERE ' + wh.join(' AND ')
+  sql += ` ORDER BY ${cfg.orderBy} LIMIT ${limit}`
+  try {
+    const r = await pool.query(sql, params)
+    const columns = (r.fields || []).map((f) => f.name)
+    return { ok: true, table: arg.table, columns, rows: r.rows as Record<string, unknown>[] }
+  } catch (e) {
+    return { ok: false, table: arg.table, columns: [], rows: [], error: (e as Error).message }
+  }
+}

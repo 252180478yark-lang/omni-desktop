@@ -34,6 +34,27 @@ import {
   IPC_REPORT_BUG,
   IPC_LIST_BUGS,
   IPC_UPDATE_BUG,
+  IPC_ANALYTICS_GLOBAL_HEALTH,
+  IPC_ANALYTICS_ANOMALIES,
+  IPC_ANALYTICS_DRILLDOWN,
+  IPC_ANALYTICS_PROPOSALS,
+  IPC_ANALYTICS_MARK_HANDLED,
+  IPC_ANALYTICS_MARK_EXPECTED,
+  IPC_ANALYTICS_RESOLVE_PROPOSAL,
+  IPC_ANALYTICS_EXPLAIN_ANOMALY,
+  IPC_ANALYTICS_DIMENSIONS,
+  IPC_ANALYTICS_KPI_SNAPSHOT,
+  IPC_ANALYTICS_METRIC_SERIES,
+  IPC_ANALYTICS_DRILLDOWN_DEEP,
+  IPC_ANALYTICS_FUNNEL,
+  IPC_ANALYTICS_RANK,
+  IPC_ANALYTICS_FIVE_A,
+  IPC_ANALYTICS_ASSET_PERF,
+  IPC_ANALYTICS_AI_ANALYSIS,
+  IPC_ANALYTICS_NL_QUERY,
+  IPC_ANALYTICS_DIM,
+  IPC_PLATFORM_LOGIN,
+  IPC_PLATFORM_AUTH_STATUS,
 } from '@shared/ipc-channels'
 import type {
   IpcListSessionsArg, IpcCreateSessionArg, IpcGetSessionArg, IpcDeleteSessionArg,
@@ -43,9 +64,21 @@ import type {
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
+  IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
+  IpcAnalyticsProposalsArg, IpcAnalyticsMarkHandledArg, IpcAnalyticsMarkExpectedArg,
+  IpcAnalyticsResolveProposalArg, IpcAnalyticsExplainAnomalyArg,
+  AnalyticsGlobalHealthResult, AnalyticsAnomaliesResult, AnalyticsDrilldownResult,
+  AnalyticsProposalsResult, AnalyticsMutateResult, AnalyticsExplainResult,
+  AnalyticsDimensionsResult, AnalyticsKpiSnapshotResult, AnalyticsMetricSeriesArg,
+  AnalyticsMetricSeriesResult, AnalyticsDrilldownDeepArg, AnalyticsDrilldownDeepResult,
+  AnalyticsFunnelResult, AnalyticsRankArg, AnalyticsRankResult, AnalyticsFiveAResult,
+  AnalyticsAssetPerfResult, AnalyticsAiAnalysisArg, AnalyticsAiAnalysisResult,
+  AnalyticsNlQueryArg, AnalyticsNlQueryResult, AnalyticsQueryArg, AiAnalysisSection,
+  IpcPlatformLoginArg, PlatformLoginResult, PlatformAuthStatusResult,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
   RendererPushEvent, AppSettings, TabInfo,
 } from '@shared/types'
+import * as analytics from './analytics-queries'
 import { logClientEvent } from './client-logger'
 import { getPgPool } from './pg-client'
 import { writeTempMcpConfig } from './mcp-config'
@@ -56,7 +89,7 @@ import { getSettings, updateSettings } from './settings-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { applyAutostart } from './autostart'
 import { registerGlobalShortcut } from './shortcut'
-import { omniStart, omniStop, omniStatus } from './omni-service'
+import { omniStart, omniStop, omniStatus, spawnPlatformLogin, platformAuthStatus } from './omni-service'
 import { getBrowserViewManager } from './browser-view-manager'
 import { persistTabs } from './tab-store'
 import type { ClaudeRunner, UsageLimitInfo } from './claude-runner'
@@ -534,6 +567,17 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_OMNI_STOP, wrapHandler(IPC_OMNI_STOP, async () => omniStop()))
   ipcMain.handle(IPC_OMNI_STATUS, wrapHandler(IPC_OMNI_STATUS, async () => omniStatus()))
 
+  // === 平台登录 (2026-06-03) ===
+  //
+  // platform:login — 宿主 spawn _login_platform.py 弹可见 Chromium 给老板扫码;
+  //   detached+unref 不阻塞 (登录最多 5 分钟). 返 {ok} (spawn 成功即 ok, 登录结果
+  //   靠面板轮询 auth-status 判断).
+  // platform:authStatus — 查 scout cookie 状态 (三平台 has_cookies), 2s 超时 fail-open.
+  ipcMain.handle(IPC_PLATFORM_LOGIN, wrapHandler(IPC_PLATFORM_LOGIN,
+    async (_e, arg: IpcPlatformLoginArg): Promise<PlatformLoginResult> => spawnPlatformLogin(arg.platform)))
+  ipcMain.handle(IPC_PLATFORM_AUTH_STATUS, wrapHandler(IPC_PLATFORM_AUTH_STATUS,
+    async (): Promise<PlatformAuthStatusResult> => platformAuthStatus()))
+
   // === BrowserView 整合 切片 1: tab handlers ===
   //
   // 设计: renderer 是 SoT (tabStore 拥有 TabInfo 完整字段), main 只管 view 生命周期.
@@ -723,4 +767,291 @@ export function registerIpcHandlers(): void {
       return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
     }
   }))
+
+  // === 原生分析界面 MVP (蓝图 §6 看见+决策, 2026-06-02) ===
+  //
+  // 桌面 renderer 自研 BI (覆盖 R-8). 取数走 pg 直查 (analytics-queries.ts),
+  // 写侧 markHandled/markExpected 也直查; resolveProposal/explainAnomaly 走 KE REST.
+  // 全 fail-open: 查/写失败返 { ok:false, error } 不抛 (renderer 显空态/toast 不崩).
+
+  // analytics:globalHealth — 全局健康趋势 (近 days 天多指标按日聚合 + 每指标 as_of)
+  ipcMain.handle(IPC_ANALYTICS_GLOBAL_HEALTH, wrapHandler(IPC_ANALYTICS_GLOBAL_HEALTH,
+    async (_e, arg: IpcAnalyticsGlobalHealthArg = {}): Promise<AnalyticsGlobalHealthResult> => {
+      const days = typeof arg.days === 'number' && arg.days > 0 ? arg.days : 14
+      const platform = arg.platform || 'douyin'
+      try {
+        return await analytics.globalHealth(days, platform)
+      } catch (e) {
+        return { ok: false, platform, days, series: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:anomalies — 未处理未 expected 的异动, 按 severity + detected_at
+  ipcMain.handle(IPC_ANALYTICS_ANOMALIES, wrapHandler(IPC_ANALYTICS_ANOMALIES,
+    async (_e, arg: IpcAnalyticsAnomaliesArg = {}): Promise<AnalyticsAnomaliesResult> => {
+      const limit = typeof arg.limit === 'number' && arg.limit > 0 ? arg.limit : 30
+      try {
+        return await analytics.anomalies(limit)
+      } catch (e) {
+        return { ok: false, anomalies: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:drilldown — 平台→品类→sku 聚合树 (先抖音)
+  ipcMain.handle(IPC_ANALYTICS_DRILLDOWN, wrapHandler(IPC_ANALYTICS_DRILLDOWN,
+    async (_e, arg: IpcAnalyticsDrilldownArg): Promise<AnalyticsDrilldownResult> => {
+      const days = typeof arg.days === 'number' && arg.days > 0 ? arg.days : 14
+      const platform = arg.platform || 'douyin'
+      try {
+        return await analytics.drilldown(arg.metric_name, days, platform)
+      } catch (e) {
+        return { ok: false, metric_name: arg.metric_name, days, as_of: null, platforms: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:proposals — 诊断官分析侧改进建议 (mode='analysis', status='open')
+  ipcMain.handle(IPC_ANALYTICS_PROPOSALS, wrapHandler(IPC_ANALYTICS_PROPOSALS,
+    async (_e, arg: IpcAnalyticsProposalsArg = {}): Promise<AnalyticsProposalsResult> => {
+      const limit = typeof arg.limit === 'number' && arg.limit > 0 ? arg.limit : 50
+      try {
+        return await analytics.proposals(limit)
+      } catch (e) {
+        return { ok: false, proposals: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:markHandled — 异动标已处理
+  ipcMain.handle(IPC_ANALYTICS_MARK_HANDLED, wrapHandler(IPC_ANALYTICS_MARK_HANDLED,
+    async (_e, arg: IpcAnalyticsMarkHandledArg): Promise<AnalyticsMutateResult> => {
+      try {
+        return await analytics.markHandled(arg.id)
+      } catch (e) {
+        return { ok: false, error: (e as Error).message }
+      }
+    }))
+
+  // analytics:markExpected — 异动标"这是预期" + 登记 mvp_expected_event 窗口
+  ipcMain.handle(IPC_ANALYTICS_MARK_EXPECTED, wrapHandler(IPC_ANALYTICS_MARK_EXPECTED,
+    async (_e, arg: IpcAnalyticsMarkExpectedArg): Promise<AnalyticsMutateResult> => {
+      const days = typeof arg.days === 'number' && arg.days >= 0 ? arg.days : 7
+      try {
+        return await analytics.markExpected(arg.id, arg.reason, days)
+      } catch (e) {
+        return { ok: false, error: (e as Error).message }
+      }
+    }))
+
+  // analytics:resolveProposal — 三态拍板, 走 KE REST 复用 snooze/resolved_at 逻辑 (禁漂移)
+  ipcMain.handle(IPC_ANALYTICS_RESOLVE_PROPOSAL, wrapHandler(IPC_ANALYTICS_RESOLVE_PROPOSAL,
+    async (_e, arg: IpcAnalyticsResolveProposalArg): Promise<AnalyticsMutateResult> => {
+      const base = getSettings().omniKeUrl
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/proposals/${encodeURIComponent(arg.id)}/resolve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: arg.action,
+            note: arg.note || null,
+            snooze_days: typeof arg.snooze_days === 'number' ? arg.snooze_days : 7,
+          }),
+        })
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}` }
+        }
+        return { ok: true }
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable' + ': ' + (e as Error).message }
+      }
+    }))
+
+  // analytics:explainAnomaly — "问原因" 走 KE REST GET; endpoint 没就绪时 fail-open 提示
+  ipcMain.handle(IPC_ANALYTICS_EXPLAIN_ANOMALY, wrapHandler(IPC_ANALYTICS_EXPLAIN_ANOMALY,
+    async (_e, arg: IpcAnalyticsExplainAnomalyArg): Promise<AnalyticsExplainResult> => {
+      const base = getSettings().omniKeUrl
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/explain-anomaly?anomaly_id=${encodeURIComponent(String(arg.id))}`)
+        if (resp.status === 404) {
+          return { ok: false, error: 'not_ready', detail: '归因功能还没上线（另一 agent 在加），稍后再试' }
+        }
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}` }
+        }
+        const d = data as Record<string, unknown>
+        const explanation =
+          (typeof d.explanation === 'string' && d.explanation) ||
+          (typeof d.result === 'string' && d.result) ||
+          (typeof d.text === 'string' && d.text) ||
+          JSON.stringify(d)
+        return { ok: true, explanation: explanation as string }
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable', detail: '归因服务连不上：' + (e as Error).message }
+      }
+    }))
+
+  // === 桌面分析面 2.0 强可视化 BI (蓝图 §6, 2026-06-03) ===
+  //
+  // 取数走 pg 直查 (analytics-queries 新增函数) + KE REST (AI 分析/问数).
+  // 全 fail-open: 查/写失败返 { ok:false, error } 不抛 (renderer 显空态/降级提示).
+
+  // analytics:dimensions — 维度选项 (筛选器下拉用)
+  ipcMain.handle(IPC_ANALYTICS_DIMENSIONS, wrapHandler(IPC_ANALYTICS_DIMENSIONS,
+    async (): Promise<AnalyticsDimensionsResult> => {
+      try {
+        return await analytics.dimensions()
+      } catch (e) {
+        return { ok: false, platforms: [], categories: [], skus: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:kpiSnapshot — 单值卡 (值 + 同环比 + 同行分位)
+  ipcMain.handle(IPC_ANALYTICS_KPI_SNAPSHOT, wrapHandler(IPC_ANALYTICS_KPI_SNAPSHOT,
+    async (_e, arg: AnalyticsQueryArg & { metric_names: string[] }): Promise<AnalyticsKpiSnapshotResult> => {
+      try {
+        return await analytics.kpiSnapshot(arg.metric_names || [], arg.range, arg.filter)
+      } catch (e) {
+        return { ok: false, kpis: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:metricSeries — 趋势线 (带同环比 + 同行基准)
+  ipcMain.handle(IPC_ANALYTICS_METRIC_SERIES, wrapHandler(IPC_ANALYTICS_METRIC_SERIES,
+    async (_e, arg: AnalyticsMetricSeriesArg): Promise<AnalyticsMetricSeriesResult> => {
+      try {
+        return await analytics.metricSeries(
+          arg.metric_names || [], arg.range, arg.filter,
+          arg.with_compare !== false, arg.with_benchmark === true,
+        )
+      } catch (e) {
+        return { ok: false, trends: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:drilldownDeep — 深度下钻 (一层一层)
+  ipcMain.handle(IPC_ANALYTICS_DRILLDOWN_DEEP, wrapHandler(IPC_ANALYTICS_DRILLDOWN_DEEP,
+    async (_e, arg: AnalyticsDrilldownDeepArg): Promise<AnalyticsDrilldownDeepResult> => {
+      try {
+        return await analytics.drilldownDeep(arg)
+      } catch (e) {
+        return { ok: false, metric_name: arg.metric_name, level: arg.level, as_of: null, total: 0, nodes: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:funnel — 漏斗 (曝光→点击→支付)
+  ipcMain.handle(IPC_ANALYTICS_FUNNEL, wrapHandler(IPC_ANALYTICS_FUNNEL,
+    async (_e, arg: AnalyticsQueryArg): Promise<AnalyticsFunnelResult> => {
+      try {
+        return await analytics.funnel(arg.range, arg.filter)
+      } catch (e) {
+        return { ok: false, as_of: null, stages: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:rank — 排行榜 (商品榜/货品结构)
+  ipcMain.handle(IPC_ANALYTICS_RANK, wrapHandler(IPC_ANALYTICS_RANK,
+    async (_e, arg: AnalyticsRankArg): Promise<AnalyticsRankResult> => {
+      try {
+        return await analytics.rank(arg)
+      } catch (e) {
+        return { ok: false, metric_name: arg.metric_name, as_of: null, total: 0, rows: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:fiveA — 5A 人群分层 + 行业对标
+  ipcMain.handle(IPC_ANALYTICS_FIVE_A, wrapHandler(IPC_ANALYTICS_FIVE_A,
+    async (_e, arg: AnalyticsQueryArg): Promise<AnalyticsFiveAResult> => {
+      try {
+        return await analytics.fiveA(arg.range, arg.filter)
+      } catch (e) {
+        return {
+          ok: false, as_of: null, layers: [], total: null, industry_rank: null,
+          benchmark: { top20: null, top50: null, top100: null },
+          a3_cover: null, a3_inflow_rate: null, error: (e as Error).message,
+        }
+      }
+    }))
+
+  // analytics:assetPerf — 投后表现 ("哪套内容真带货")
+  ipcMain.handle(IPC_ANALYTICS_ASSET_PERF, wrapHandler(IPC_ANALYTICS_ASSET_PERF,
+    async (_e, arg: { limit?: number } = {}): Promise<AnalyticsAssetPerfResult> => {
+      const limit = typeof arg.limit === 'number' && arg.limit > 0 ? arg.limit : 30
+      try {
+        return await analytics.assetPerf(limit)
+      } catch (e) {
+        return { ok: false, rows: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:aiAnalysis — AI 综合经营分析 (KE REST; sibling agent 出, 未就绪降级).
+  //   先试 POST /api/v1/mcp/analysis/comprehensive; 404/连不上 → fail-open 提示.
+  //   兼容两种返回: { sections:[...] } 结构化 或 { markdown / result / text } 纯文本.
+  ipcMain.handle(IPC_ANALYTICS_AI_ANALYSIS, wrapHandler(IPC_ANALYTICS_AI_ANALYSIS,
+    async (_e, arg: AnalyticsAiAnalysisArg): Promise<AnalyticsAiAnalysisResult> => {
+      const base = getSettings().omniKeUrl
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/analysis/comprehensive`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ range: arg.range, filter: arg.filter || {}, focus: arg.focus || null, face: arg.face || 'owner' }),
+        })
+        if (resp.status === 404) {
+          return { ok: false, error: 'not_ready', detail: 'AI 综合分析还没上线（另一 agent 在加），稍后再试' }
+        }
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}` }
+        }
+        const d = data as Record<string, unknown>
+        const sections = Array.isArray(d.sections) ? (d.sections as AiAnalysisSection[]) : undefined
+        const markdown =
+          (typeof d.markdown === 'string' && d.markdown) ||
+          (typeof d.result === 'string' && d.result) ||
+          (typeof d.text === 'string' && d.text) || undefined
+        return { ok: true, sections, markdown, as_of: (typeof d.as_of === 'string' ? d.as_of : null) }
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable', detail: 'AI 分析服务连不上：' + (e as Error).message }
+      }
+    }))
+
+  // analytics:nlQuery — 自然语言问数 (KE REST; 未就绪降级).
+  //   POST /api/v1/mcp/analysis/nl-query; 兼容 { answer, table } 或纯文本.
+  ipcMain.handle(IPC_ANALYTICS_NL_QUERY, wrapHandler(IPC_ANALYTICS_NL_QUERY,
+    async (_e, arg: AnalyticsNlQueryArg): Promise<AnalyticsNlQueryResult> => {
+      const base = getSettings().omniKeUrl
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/analysis/nl-query`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: arg.question, range: arg.range || null, filter: arg.filter || {} }),
+        })
+        if (resp.status === 404) {
+          return { ok: false, error: 'not_ready', detail: '问数功能还没上线（另一 agent 在加），稍后再试' }
+        }
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}` }
+        }
+        const d = data as Record<string, unknown>
+        const answer =
+          (typeof d.answer === 'string' && d.answer) ||
+          (typeof d.result === 'string' && d.result) ||
+          (typeof d.text === 'string' && d.text) || undefined
+        const table = (d.table && typeof d.table === 'object')
+          ? (d.table as AnalyticsNlQueryResult['table']) : undefined
+        return { ok: true, answer, table }
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable', detail: '问数服务连不上：' + (e as Error).message }
+      }
+    }))
+
+  // analytics:dim — 通用维表读取 (BI 2.0 14 张维表, pg 直查白名单).
+  ipcMain.handle(IPC_ANALYTICS_DIM, wrapHandler(IPC_ANALYTICS_DIM,
+    async (_e, arg: { table: string; latestOnly?: boolean; limit?: number; where?: Record<string, string | number> }) => {
+      try {
+        return await analytics.dimTable(arg)
+      } catch (e) {
+        return { ok: false, table: arg?.table || '', columns: [], rows: [], error: (e as Error).message }
+      }
+    }))
 }

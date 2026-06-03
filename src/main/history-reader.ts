@@ -69,6 +69,15 @@ export async function readSessionHistory(jsonlPath: string): Promise<ChatMessage
           text: block.text,
           created_at: createdAt,
         })
+      } else if (block.type === 'thinking') {
+        // claude extended thinking — 老 session restore 时也得让推理过程能展开看
+        messages.push({
+          id: `${msg.id || crypto.randomUUID()}-thinking-${messages.length}`,
+          session_id: sessionId,
+          role: 'system',
+          text: block.thinking,
+          created_at: createdAt,
+        })
       } else if (block.type === 'tool_use') {
         messages.push({
           id: `${block.id}-call`,

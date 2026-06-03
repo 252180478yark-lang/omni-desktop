@@ -34,6 +34,16 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, status])
 
+  // 找最新一个 thinking (role='system'+text) 让它默认展开, 其他折叠
+  // 老板话术: "把思考思路都扩展输出给用户" — 默认展开省手点
+  const lastThinkingId = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role === 'system' && m.text) return m.id
+    }
+    return null
+  })()
+
   return (
     <div className="flex-1 overflow-y-auto px-6 pb-32 pt-6 bg-claude-bg dark:bg-claude-bgDark">
       <div className="max-w-3xl mx-auto flex flex-col gap-5">
@@ -41,12 +51,34 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
           const isLast = idx === messages.length - 1
 
           if (m.role === 'user' || m.role === 'assistant') {
+            // 反馈飞轮 phase A: 给 assistant 消息收集相邻 tool_call 的 tool_use_id
+            // (chunk 里 text + tool_use 同一 message.id 但 ChatMessage 里被拆成多条;
+            // 走后向收集到下一个非 tool 消息为止)
+            let toolUseIds: string[] | undefined
+            if (m.role === 'assistant') {
+              const collected: string[] = []
+              for (let j = idx + 1; j < messages.length; j++) {
+                const next = messages[j]
+                if (next.role === 'tool_call' && next.tool_use_id) {
+                  collected.push(next.tool_use_id)
+                } else if (next.role === 'tool_result') {
+                  // tool_result 跳过 (跟同 tool_use 的 tool_call 配对)
+                  continue
+                } else {
+                  break
+                }
+              }
+              if (collected.length > 0) toolUseIds = collected
+            }
             return (
               <MessageBubble
                 key={m.id}
                 role={m.role}
                 text={m.text || ''}
                 streaming={m.role === 'assistant' && isLast && status === 'thinking'}
+                messageId={m.id}
+                sessionId={m.session_id}
+                toolUseIds={toolUseIds}
               />
             )
           }
@@ -60,6 +92,7 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
                   status={m.tool_status || 'pending'}
                   toolUseId={m.tool_use_id}
                   messages={messages}
+                  sessionId={m.session_id}
                 />
               </div>
             )
@@ -96,7 +129,13 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
 
           // claude extended thinking content (从 system 类 chunk 来)
           if (m.role === 'system' && m.text) {
-            return <ThinkingBlock key={m.id} text={m.text} />
+            return (
+              <ThinkingBlock
+                key={m.id}
+                text={m.text}
+                defaultOpen={m.id === lastThinkingId}
+              />
+            )
           }
 
           return null

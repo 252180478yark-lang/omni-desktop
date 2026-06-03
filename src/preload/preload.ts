@@ -25,12 +25,55 @@ import {
   IPC_TAB_LIST,
   IPC_TAB_SET_PATH,
   IPC_TAB_SET_BOUNDS,
+  IPC_RATE_MESSAGE,
+  IPC_RATE_TOOL_CALL,
+  IPC_REPORT_BUG,
+  IPC_LIST_BUGS,
+  IPC_UPDATE_BUG,
+  IPC_ANALYTICS_GLOBAL_HEALTH,
+  IPC_ANALYTICS_ANOMALIES,
+  IPC_ANALYTICS_DRILLDOWN,
+  IPC_ANALYTICS_PROPOSALS,
+  IPC_ANALYTICS_MARK_HANDLED,
+  IPC_ANALYTICS_MARK_EXPECTED,
+  IPC_ANALYTICS_RESOLVE_PROPOSAL,
+  IPC_ANALYTICS_EXPLAIN_ANOMALY,
+  IPC_ANALYTICS_DIMENSIONS,
+  IPC_ANALYTICS_KPI_SNAPSHOT,
+  IPC_ANALYTICS_METRIC_SERIES,
+  IPC_ANALYTICS_DRILLDOWN_DEEP,
+  IPC_ANALYTICS_FUNNEL,
+  IPC_ANALYTICS_RANK,
+  IPC_ANALYTICS_FIVE_A,
+  IPC_ANALYTICS_ASSET_PERF,
+  IPC_ANALYTICS_AI_ANALYSIS,
+  IPC_ANALYTICS_NL_QUERY,
+  IPC_ANALYTICS_DIM,
+  IPC_PLATFORM_LOGIN,
+  IPC_PLATFORM_AUTH_STATUS,
 } from '@shared/ipc-channels'
 import type {
   SessionState, ChatMessage, RendererPushEvent,
   IpcCreateSessionArg, IpcUpdateSessionArg, IpcSendPromptArg,
   IpcDecideGateArg, IpcUploadFileArg, AppSettings,
   TabInfo, IpcTabListResult,
+  IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
+  IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
+  ReportBugResponse, ListBugsResponse, UpdateBugResponse,
+  IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
+  IpcAnalyticsProposalsArg, IpcAnalyticsMarkHandledArg, IpcAnalyticsMarkExpectedArg,
+  IpcAnalyticsResolveProposalArg, IpcAnalyticsExplainAnomalyArg,
+  AnalyticsGlobalHealthResult, AnalyticsAnomaliesResult, AnalyticsDrilldownResult,
+  AnalyticsProposalsResult, AnalyticsMutateResult, AnalyticsExplainResult,
+  AnalyticsQueryArg, AnalyticsDimensionsResult, AnalyticsKpiSnapshotResult,
+  AnalyticsMetricSeriesArg, AnalyticsMetricSeriesResult,
+  AnalyticsDrilldownDeepArg, AnalyticsDrilldownDeepResult,
+  AnalyticsFunnelResult, AnalyticsRankArg, AnalyticsRankResult,
+  AnalyticsFiveAResult, AnalyticsAssetPerfResult,
+  AnalyticsAiAnalysisArg, AnalyticsAiAnalysisResult,
+  AnalyticsNlQueryArg, AnalyticsNlQueryResult,
+  AnalyticsDimArg, AnalyticsDimResult,
+  PlatformLoginResult, PlatformAuthStatusResult,
 } from '@shared/types'
 
 const api = {
@@ -75,6 +118,65 @@ const api = {
     ipcRenderer.invoke(IPC_TAB_SET_PATH, { id, path }),
   tabSetBounds: (rect: { x: number; y: number; width: number; height: number }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke(IPC_TAB_SET_BOUNDS, rect),
+  // === 反馈飞轮 (2026-05-28 phase A) ===
+  rateMessage: (arg: IpcRateMessageArg): Promise<RateResponse> =>
+    ipcRenderer.invoke(IPC_RATE_MESSAGE, arg),
+  rateToolCall: (arg: IpcRateToolCallArg): Promise<RateResponse> =>
+    ipcRenderer.invoke(IPC_RATE_TOOL_CALL, arg),
+  // === Bug 记忆库 (2026-05-28 phase A+) ===
+  reportBug: (arg: IpcReportBugArg): Promise<ReportBugResponse> =>
+    ipcRenderer.invoke(IPC_REPORT_BUG, arg),
+  listBugs: (arg: IpcListBugsArg = {}): Promise<ListBugsResponse> =>
+    ipcRenderer.invoke(IPC_LIST_BUGS, arg),
+  updateBug: (arg: IpcUpdateBugArg): Promise<UpdateBugResponse> =>
+    ipcRenderer.invoke(IPC_UPDATE_BUG, arg),
+  // === 原生分析界面 MVP (蓝图 §6 看见+决策, 2026-06-02) ===
+  analytics: {
+    globalHealth: (arg: IpcAnalyticsGlobalHealthArg = {}): Promise<AnalyticsGlobalHealthResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_GLOBAL_HEALTH, arg),
+    anomalies: (arg: IpcAnalyticsAnomaliesArg = {}): Promise<AnalyticsAnomaliesResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ANOMALIES, arg),
+    drilldown: (arg: IpcAnalyticsDrilldownArg): Promise<AnalyticsDrilldownResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_DRILLDOWN, arg),
+    proposals: (arg: IpcAnalyticsProposalsArg = {}): Promise<AnalyticsProposalsResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_PROPOSALS, arg),
+    markHandled: (arg: IpcAnalyticsMarkHandledArg): Promise<AnalyticsMutateResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_MARK_HANDLED, arg),
+    markExpected: (arg: IpcAnalyticsMarkExpectedArg): Promise<AnalyticsMutateResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_MARK_EXPECTED, arg),
+    resolveProposal: (arg: IpcAnalyticsResolveProposalArg): Promise<AnalyticsMutateResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_RESOLVE_PROPOSAL, arg),
+    explainAnomaly: (arg: IpcAnalyticsExplainAnomalyArg): Promise<AnalyticsExplainResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_EXPLAIN_ANOMALY, arg),
+    // === 桌面分析面 2.0 强可视化 BI (蓝图 §6, 2026-06-03) ===
+    dimensions: (): Promise<AnalyticsDimensionsResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_DIMENSIONS),
+    kpiSnapshot: (arg: AnalyticsQueryArg & { metric_names: string[] }): Promise<AnalyticsKpiSnapshotResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_KPI_SNAPSHOT, arg),
+    metricSeries: (arg: AnalyticsMetricSeriesArg): Promise<AnalyticsMetricSeriesResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_METRIC_SERIES, arg),
+    drilldownDeep: (arg: AnalyticsDrilldownDeepArg): Promise<AnalyticsDrilldownDeepResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_DRILLDOWN_DEEP, arg),
+    funnel: (arg: AnalyticsQueryArg): Promise<AnalyticsFunnelResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_FUNNEL, arg),
+    rank: (arg: AnalyticsRankArg): Promise<AnalyticsRankResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_RANK, arg),
+    fiveA: (arg: AnalyticsQueryArg): Promise<AnalyticsFiveAResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_FIVE_A, arg),
+    assetPerf: (arg: { limit?: number } = {}): Promise<AnalyticsAssetPerfResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ASSET_PERF, arg),
+    aiAnalysis: (arg: AnalyticsAiAnalysisArg): Promise<AnalyticsAiAnalysisResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_AI_ANALYSIS, arg),
+    nlQuery: (arg: AnalyticsNlQueryArg): Promise<AnalyticsNlQueryResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_NL_QUERY, arg),
+    dim: (arg: AnalyticsDimArg): Promise<AnalyticsDimResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_DIM, arg),
+  },
+  // === 平台登录 (2026-06-03) ===
+  platformLogin: (platform: string): Promise<PlatformLoginResult> =>
+    ipcRenderer.invoke(IPC_PLATFORM_LOGIN, { platform }),
+  platformAuthStatus: (): Promise<PlatformAuthStatusResult> =>
+    ipcRenderer.invoke(IPC_PLATFORM_AUTH_STATUS),
 }
 
 contextBridge.exposeInMainWorld('api', api)

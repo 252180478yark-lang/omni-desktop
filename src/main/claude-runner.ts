@@ -4,6 +4,8 @@ import type { Readable } from 'node:stream'
 import path from 'node:path'
 import type { ClaudeStreamChunk } from '@shared/types'
 import { ensureTempMcpConfigSync } from './mcp-config'
+import { logClientEvent } from './client-logger'
+import { getSettings } from './settings-store'
 
 export interface SpawnOptions {
   prompt: string
@@ -13,6 +15,53 @@ export interface SpawnOptions {
   allowedTools?: string[]
   disallowedTools?: string[]
   maxTurns?: number
+  /**
+   * Bug 记忆库 phase A+ (2026-05-28): 拉 KE 未修 bug 摘要塞 --append-system-prompt
+   * 让 Claude 主动避坑. 由调用方 (session-manager / orch) 在 spawn 前自己 fetch
+   * 再传进来; runner 本身不发 HTTP 请求 (保持单职责).
+   */
+  appendSystemPrompt?: string
+}
+
+/**
+ * Bug 记忆库 phase A+: 拉 KE 未修 bug 摘要供 spawn 前 --append-system-prompt 注入.
+ *
+ * KE endpoint 设计: GET /api/v1/mcp/bugs/inject-summary 返 { summary: '...' }
+ * 内部应该: 拉 unfixed bugs (last_seen 倒序 limit ~10) → 渲染为简短列表
+ * (title / symptom / root_cause / fix_recipe) 让 Claude system context 加载.
+ *
+ * 失败 / KE 不可达返空串, 不抛错 (spawn 不能因为 KE 挂了拒 start).
+ * 60s in-memory 缓存, 避免每次 spawn 都打 KE (高频对话场景).
+ */
+const BUG_SUMMARY_CACHE_TTL_MS = 60_000
+let _bugSummaryCache: { ts: number; summary: string } | null = null
+
+export async function fetchBugInjectSummary(): Promise<string> {
+  const now = Date.now()
+  if (_bugSummaryCache && now - _bugSummaryCache.ts < BUG_SUMMARY_CACHE_TTL_MS) {
+    return _bugSummaryCache.summary
+  }
+  let keUrl = 'http://localhost:8002'
+  try {
+    keUrl = getSettings().omniKeUrl || keUrl
+  } catch { /* swallow */ }
+  try {
+    const r = await fetch(`${keUrl}/api/v1/mcp/bugs/inject-summary`)
+    if (!r.ok) {
+      _bugSummaryCache = { ts: now, summary: '' }
+      return ''
+    }
+    const data = await r.json().catch(() => ({} as { summary?: string }))
+    const summary = typeof (data as { summary?: unknown }).summary === 'string'
+      ? (data as { summary: string }).summary
+      : ''
+    _bugSummaryCache = { ts: now, summary }
+    return summary
+  } catch {
+    // KE 不可达就跳过 inject — spawn 不能挂
+    _bugSummaryCache = { ts: now, summary: '' }
+    return ''
+  }
 }
 
 /**
@@ -46,6 +95,10 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   }
   if (opts.maxTurns && opts.maxTurns > 0) {
     args.push('--max-turns', String(opts.maxTurns))
+  }
+  // Bug 记忆库 phase A+: 把未修 bug 摘要塞进 system prompt 让 Claude 主动避坑
+  if (opts.appendSystemPrompt && opts.appendSystemPrompt.length > 0) {
+    args.push('--append-system-prompt', opts.appendSystemPrompt)
   }
   return args
 }
@@ -119,6 +172,21 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
 
   ;(emitter as unknown as { proc: ChildProcess }).proc = proc
 
+  // Bug 记忆库 phase A+: spawn 成功落一条 spawn_started
+  logClientEvent({
+    client: 'desktop',
+    event_type: 'claude_spawn',
+    severity: 'info',
+    channel: 'spawn_started',
+    payload: {
+      pid: proc.pid,
+      resume: !!opts.resumeSessionId,
+      with_bug_inject: !!(opts.appendSystemPrompt && opts.appendSystemPrompt.length > 0),
+      bug_summary_chars: opts.appendSystemPrompt?.length || 0,
+      cwd: opts.cwd || null,
+    },
+  })
+
   ;(async () => {
     try {
       for await (const chunk of parseStreamChunks(proc.stdout)) {
@@ -132,6 +200,15 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
   proc.stderr.on('data', (d: Buffer) => {
     const text = d.toString('utf8')
     emitter.emit('stderr', text)
+    // Bug 记忆库 phase A+: 每段 stderr 都落库 (truncate 2000 字防 buffer 膨胀);
+    // 反查 "出 bug 前 30s claude 在 stderr 写啥" 用
+    logClientEvent({
+      client: 'desktop',
+      event_type: 'claude_stderr',
+      severity: 'warn',
+      channel: 'spawn',
+      payload: { chunk: text.slice(0, 2000) },
+    })
     const m = USAGE_LIMIT_RE.exec(text)
     if (m) {
       const info: UsageLimitInfo = {
@@ -141,8 +218,28 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
       emitter.emit('usage_limit', info)
     }
   })
-  proc.on('exit', (code: number | null) => emitter.emit('exit', code))
-  proc.on('error', (err: Error) => emitter.emit('error', err))
+  proc.on('exit', (code: number | null) => {
+    emitter.emit('exit', code)
+    // Bug 记忆库 phase A+: exit code 落库 (≠0 标 error 方便筛)
+    logClientEvent({
+      client: 'desktop',
+      event_type: 'claude_spawn',
+      severity: code === 0 || code === null ? 'info' : 'error',
+      channel: 'spawn_exit',
+      result: { exit_code: code },
+    })
+  })
+  proc.on('error', (err: Error) => {
+    emitter.emit('error', err)
+    logClientEvent({
+      client: 'desktop',
+      event_type: 'claude_spawn',
+      severity: 'error',
+      channel: 'spawn_error',
+      result: { error: err?.message },
+      stack_trace: err?.stack,
+    })
+  })
 
   emitter.cancel = () => {
     try {

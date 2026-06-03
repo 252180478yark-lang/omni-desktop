@@ -5,6 +5,9 @@ import { MessageStream } from './MessageStream'
 import { StatusBar } from './StatusBar'
 import { InputBar } from './InputBar'
 import { SettingsPanel } from './SettingsPanel'
+import { BugLibraryModal } from './BugLibraryModal'
+import { PlatformLoginModal } from './PlatformLoginModal'
+import { AnalysisView } from './AnalysisView'
 import { TabBar } from './TabBar'
 import { BrowserViewBoundsSync } from './BrowserViewBoundsSync'
 import { TabErrorOverlay } from './TabErrorOverlay'
@@ -34,8 +37,20 @@ function ChatLayoutInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 切片 6: ⌘K 命令面板 open state
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
+  // Bug 记忆库 phase A+ (2026-05-28): Bug 库 modal open state
+  const [bugLibraryOpen, setBugLibraryOpen] = useState(false)
+  // 平台登录面板 (2026-06-03): 云图/罗盘/抖店 cookie 状态 + 扫码登录
+  const [platformLoginOpen, setPlatformLoginOpen] = useState(false)
+  // 原生分析界面 MVP (蓝图 §6, 2026-06-02): 分析视图覆盖主区 state
+  const [analysisOpen, setAnalysisOpen] = useState(false)
   const browserViewContainerRef = useRef<HTMLDivElement | null>(null)
-  const { isAgentActive, activeTabId, init: initTabs } = useTabStore()
+  const { isAgentActive, activeTabId, init: initTabs, switchTab } = useTabStore()
+
+  // 原生分析界面 MVP: 打开分析时先切回 Agent (隐藏 BrowserView), 让分析视图独占主区.
+  const openAnalysis = useCallback(() => {
+    switchTab(null)
+    setAnalysisOpen(true)
+  }, [switchTab])
 
   useDarkMode()
   useEmptySessionCleanup()
@@ -105,9 +120,19 @@ function ChatLayoutInner() {
         >
           <Sidebar
             currentId={currentId}
-            onSelect={(id) => setCurrentId(id || null)}
+            onSelect={(id) => { setAnalysisOpen(false); setCurrentId(id || null) }}
             onOpenSettings={() => setSettingsOpen(true)}
+            onOpenBugLibrary={() => setBugLibraryOpen(true)}
+            onOpenAnalysis={openAnalysis}
+            analysisActive={analysisOpen}
+            onOpenPlatformLogin={() => setPlatformLoginOpen(true)}
           />
+          {/* 原生分析界面 MVP (蓝图 §6): analysisOpen 时覆盖主区, 点 X / 选对话回聊天 */}
+          {analysisOpen ? (
+            <main className="flex-1 flex flex-col min-w-0 relative">
+              <AnalysisView onClose={() => setAnalysisOpen(false)} />
+            </main>
+          ) : (
           <main className="flex-1 flex flex-col min-w-0 relative pb-28">
             {currentId ? (
               <>
@@ -140,6 +165,7 @@ function ChatLayoutInner() {
               </div>
             )}
           </main>
+          )}
         </div>
 
         {/* 右侧 BrowserView 占位区 (main process 在这里画 WebContentsView) */}
@@ -154,6 +180,10 @@ function ChatLayoutInner() {
       </div>
       <BrowserViewBoundsSync containerRef={browserViewContainerRef} />
       <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {/* Bug 记忆库 phase A+ (2026-05-28): 全屏 modal */}
+      <BugLibraryModal open={bugLibraryOpen} onClose={() => setBugLibraryOpen(false)} />
+      {/* 平台登录面板 (2026-06-03): 云图/罗盘/抖店扫码 + cookie 状态 */}
+      <PlatformLoginModal open={platformLoginOpen} onClose={() => setPlatformLoginOpen(false)} />
       {/* 切片 6: ⌘K 命令面板 (覆盖在最上层, Esc 关) */}
       <CommandPalette
         open={commandPaletteOpen}

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   Plus, Settings, Trash2, Sun, Moon, Power, PowerOff, RefreshCw, Wrench,
   BookOpen, Sparkles, Workflow, Package, BarChart3, Coins,
-  ScrollText, Radar, GitBranch,
+  ScrollText, Radar, GitBranch, Bug, LineChart, KeyRound,
   type LucideIcon,
 } from 'lucide-react'
 import { Logo } from './Logo'
@@ -27,6 +27,13 @@ interface Props {
   currentId: string | null
   onSelect: (id: string) => void
   onOpenSettings: () => void
+  // Bug 记忆库 phase A+ (2026-05-28)
+  onOpenBugLibrary: () => void
+  // 原生分析界面 MVP (蓝图 §6, 2026-06-02)
+  onOpenAnalysis: () => void
+  analysisActive: boolean
+  // 平台登录面板 (2026-06-03)
+  onOpenPlatformLogin: () => void
 }
 
 /** 取 session title 的第一个非空字符作为折叠态的缩写 (中文/英文都行) */
@@ -60,7 +67,7 @@ function shortPreview(s: string | null | undefined, n: number = 6): string {
   return trimmed.length > n ? trimmed.slice(0, n) + '…' : trimmed
 }
 
-export function Sidebar({ currentId, onSelect, onOpenSettings }: Props) {
+export function Sidebar({ currentId, onSelect, onOpenSettings, onOpenBugLibrary, onOpenAnalysis, analysisActive, onOpenPlatformLogin }: Props) {
   const [list, setList] = useState<SessionState[]>([])
   const [hovered, setHovered] = useState(false)
   const [omni, setOmni] = useState<OmniStatus>({ backend: 'unknown', frontend: 'unknown' })
@@ -189,6 +196,25 @@ export function Sidebar({ currentId, onSelect, onOpenSettings }: Props) {
         >
           <Plus className="w-4 h-4 shrink-0" />
           {expanded && <span>新对话</span>}
+        </button>
+      </div>
+
+      {/* === 原生分析界面入口 (蓝图 §6 看见+决策) === */}
+      <div className="px-3 pb-2">
+        <button
+          onClick={onOpenAnalysis}
+          className={cn(
+            'w-full h-8 inline-flex items-center gap-2 rounded-claude-md text-xs font-medium',
+            'transition-colors',
+            analysisActive
+              ? 'bg-claude-accentBg dark:bg-claude-accentBgDark text-claude-accent dark:text-claude-accentDark'
+              : 'text-claude-textSoft dark:text-claude-textSoftDark hover:bg-claude-card dark:hover:bg-claude-cardDark',
+            expanded ? 'px-3 justify-start' : 'justify-center',
+          )}
+          title={!expanded ? '📊 分析 — 看见 + 决策' : undefined}
+        >
+          <LineChart className="w-4 h-4 shrink-0" />
+          {expanded && <span>📊 分析</span>}
         </button>
       </div>
 
@@ -387,6 +413,34 @@ export function Sidebar({ currentId, onSelect, onOpenSettings }: Props) {
         >
           {resolved === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           {expanded && <span>{resolved === 'dark' ? '浅色' : '深色'}</span>}
+        </button>
+
+        <button
+          onClick={onOpenPlatformLogin}
+          className={cn(
+            'w-full h-8 inline-flex items-center gap-2 rounded-claude-sm text-xs',
+            'text-claude-textSoft dark:text-claude-textSoftDark',
+            'hover:bg-claude-card dark:hover:bg-claude-cardDark',
+            expanded ? 'px-3 justify-start' : 'justify-center',
+          )}
+          title={!expanded ? '🔑 平台登录 — 云图/罗盘/抖店扫码' : undefined}
+        >
+          <KeyRound className="w-4 h-4" />
+          {expanded && <span>🔑 平台登录</span>}
+        </button>
+
+        <button
+          onClick={onOpenBugLibrary}
+          className={cn(
+            'w-full h-8 inline-flex items-center gap-2 rounded-claude-sm text-xs',
+            'text-claude-textSoft dark:text-claude-textSoftDark',
+            'hover:bg-claude-card dark:hover:bg-claude-cardDark',
+            expanded ? 'px-3 justify-start' : 'justify-center',
+          )}
+          title={!expanded ? '🐛 Bug 库 — 记修了再犯的坑' : undefined}
+        >
+          <Bug className="w-4 h-4" />
+          {expanded && <span>🐛 Bug 库</span>}
         </button>
 
         <button

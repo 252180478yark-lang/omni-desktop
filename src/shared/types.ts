@@ -249,6 +249,146 @@ export interface UpdateBugResponse {
   detail?: string
 }
 
+// === 原生分析界面 MVP (蓝图 §6 看见+决策, 2026-06-02) ===
+// 桌面 renderer 自研 BI. 全程纯加法 + 只读为主, 写侧 (markHandled/markExpected)
+// 跟现有 cron 写的异动/诊断数据共表. fail-open: 查空显空态不崩.
+
+// 1) 全局健康趋势 (近 days 天按日聚合, 多指标折线)
+export interface IpcAnalyticsGlobalHealthArg {
+  days?: number          // 默认 14
+  platform?: string      // 默认 'douyin' (先抖音)
+}
+// 一个指标的一条时间序列
+export interface MetricSeries {
+  metric_name: string
+  // 数据最新日 (该指标在 mvp_daily_metric 里 max(date)); UI 用来标 freshness
+  as_of: string | null
+  points: { date: string; value: number }[]
+}
+export interface AnalyticsGlobalHealthResult {
+  ok: boolean
+  platform: string
+  days: number
+  series: MetricSeries[]
+  error?: string
+}
+
+// 2) 异动卡片 (未处理 + 未 expected, 按 severity + detected_at 排)
+export interface IpcAnalyticsAnomaliesArg {
+  limit?: number         // 默认 30
+}
+export interface AnomalyCard {
+  id: number
+  sku_id: string
+  sku_name: string | null
+  severity: string | null     // critical / warning / info ...
+  metric_name: string | null
+  rule_id: string | null
+  description: string | null
+  delta_pct: number | null
+  detected_at: string
+  as_of: string | null        // 异动数据快照时间 (判过期: as_of 超 24h 置灰)
+  platform: string | null
+  baseline_value: number | null
+  today_value: number | null
+  expected: boolean
+}
+export interface AnalyticsAnomaliesResult {
+  ok: boolean
+  anomalies: AnomalyCard[]
+  error?: string
+}
+
+// 3) 平台→品类→sku 下钻 (v_metric_rollup; 先抖音)
+export interface IpcAnalyticsDrilldownArg {
+  metric_name: string
+  days?: number          // 默认 14
+  platform?: string      // 默认 'douyin'
+}
+export interface DrilldownSkuNode {
+  sku_id: string
+  sku_name: string | null
+  value_sum: number
+  row_count: number
+}
+export interface DrilldownCategoryNode {
+  category: string
+  value_sum: number
+  row_count: number
+  skus: DrilldownSkuNode[]
+}
+export interface DrilldownPlatformNode {
+  platform: string
+  value_sum: number
+  row_count: number
+  categories: DrilldownCategoryNode[]
+}
+export interface AnalyticsDrilldownResult {
+  ok: boolean
+  metric_name: string
+  days: number
+  // 数据最新日
+  as_of: string | null
+  platforms: DrilldownPlatformNode[]
+  error?: string
+}
+
+// 4) 诊断官改进建议 (mode='analysis' 且 status='open')
+export interface IpcAnalyticsProposalsArg {
+  limit?: number         // 默认 50
+}
+export interface ProposalCard {
+  id: string
+  mode: string
+  source: string
+  title: string
+  observation: string
+  hypothesis: string | null
+  priority: number
+  priority_reason: string | null
+  confidence: string         // preliminary / ...
+  sample_size: number
+  occurrences: number
+  status: string
+  first_seen_at: string
+  last_seen_at: string
+}
+export interface AnalyticsProposalsResult {
+  ok: boolean
+  proposals: ProposalCard[]
+  error?: string
+}
+
+// 5) 异动处置: 已处理 / 这是预期
+export interface IpcAnalyticsMarkHandledArg { id: number }
+export interface IpcAnalyticsMarkExpectedArg {
+  id: number
+  reason?: string
+  days?: number              // expected 窗口天数 (start=今天, end=今天+days), 默认 7
+}
+export interface AnalyticsMutateResult {
+  ok: boolean
+  error?: string
+}
+
+// 6) 诊断官三态拍板 (走 KE REST 复用 snooze/resolved_at 逻辑, 禁漂移)
+export interface IpcAnalyticsResolveProposalArg {
+  id: string
+  action: 'accept' | 'ignore' | 'snooze'
+  note?: string
+  snooze_days?: number       // 默认 7
+}
+
+// 7) 异动归因 ("问原因" → KE REST GET /explain-anomaly; 未就绪 fail-open 提示)
+export interface IpcAnalyticsExplainAnomalyArg { id: number }
+export interface AnalyticsExplainResult {
+  ok: boolean
+  // KE 返的归因文本 (markdown / 纯文); 未就绪时 ok:false + error 提示
+  explanation?: string
+  error?: string
+  detail?: string
+}
+
 // Main → Renderer (push via webContents.send)
 export type RendererPushEvent =
   | { kind: 'session_opened'; session: SessionState; history: ChatMessage[] }
@@ -280,6 +420,23 @@ export interface IpcTabSetPathArg { id: string; path: string }
 export interface IpcTabSetBoundsArg { x: number; y: number; width: number; height: number }
 export interface IpcTabListResult { tabs: { id: string; url: string }[]; activeId: string | null }
 
+// === 平台登录 (2026-06-03) ===
+// 桌面「平台登录」面板: 三平台 (云图/罗盘/抖店) cookie 状态 + 登录按钮.
+// platform 是登录脚本参数名 (yuntu / douyin_compass / douyin_shop_admin).
+export interface IpcPlatformLoginArg {
+  platform: string
+}
+export interface PlatformLoginResult {
+  ok: boolean
+  error?: string
+}
+export interface PlatformAuthStatusResult {
+  ok: boolean
+  // scout auth-status 原样: { yuntu: {has_cookies}, compass: {...}, doudian: {...} }
+  status?: Record<string, { has_cookies: boolean }>
+  error?: string
+}
+
 // === W5-C settings ===
 export interface AppSettings {
   claudeCliPath: string | null
@@ -309,4 +466,262 @@ export interface AppSettings {
   // 重启 app 自动 restore. tabs.length===0 时 UI 跟原来一样 (agent 全宽).
   openTabs: TabInfo[]
   activeTabId: string | null
+}
+
+// ============================================================================
+// 桌面分析面 2.0 — 强可视化原生 BI (蓝图 §6 看见+决策, 2026-06-03)
+// ============================================================================
+//
+// 在 MVP (globalHealth/anomalies/drilldown/proposals) 之上**纯加法**升级:
+//   - 全局控件: 时间窗 + 维度筛选器 (平台/品类/SKU/人群层/渠道) → 改了重切所有图
+//   - 两面 tab: 老板面 (经营状况/趋势/问题) + 操盘手面 (人群/产品/价格/变化)
+//   - 全套图型 (recharts): 单值卡/趋势线/排行榜/漏斗/占比环/对比柱/明细表
+//   - 同行对标: 每个核心 KPI 旁显示 vs 同行分位 (读 mvp_industry_benchmark)
+//   - 下钻无极限: 大盘→平台→品类→SKU→渠道→单条 (v_metric_rollup + mvp_daily_metric)
+//   - AI 综合分析: 读 KE REST (sibling agent 出), fail-open 未就绪时降级提示
+//
+// 取数链路: renderer → IPC → pg 直查 (analytics-queries.ts) + KE REST (AI/问数/归因).
+// 全 fail-open: 查空显空态, KE 不可达返 ok:false 不崩.
+
+// --- 全局控件: 时间窗 + 维度筛选 (renderer 持有 SoT, 透传给每个取数 IPC) ---
+export type AnalyticsRangePreset = 'today' | '7d' | '30d' | 'this_month' | 'custom'
+export interface AnalyticsRange {
+  preset: AnalyticsRangePreset
+  // custom 时用; 非 custom 时 main 按 preset 自算 (renderer 也算一份显示)
+  start?: string  // YYYY-MM-DD
+  end?: string    // YYYY-MM-DD
+}
+// 维度筛选: 任意字段缺省 = 不筛 (全局大盘). sku_id='_SHOP_' 是全店哨兵.
+export interface AnalyticsFilter {
+  platform?: string       // 默认 'douyin'
+  category?: string       // 品类 (mvp_sku.category); '' / undefined = 全部
+  sku_id?: string         // 单 SKU 下钻; undefined = 跨 SKU 汇总
+  audience_layer?: string // 人群层 a1..a5 (5A); 只在人群相关图生效
+  channel?: string        // 渠道 (自然/付费/达人...); 预留
+}
+// 取数通用入参 = 时间窗 + 维度 (大部分 IPC 都吃这个壳)
+export interface AnalyticsQueryArg {
+  range: AnalyticsRange
+  filter?: AnalyticsFilter
+}
+
+// --- 维度选项 (筛选器下拉用): 平台/品类/SKU 实际可选值 ---
+export interface AnalyticsDimensionsResult {
+  ok: boolean
+  platforms: string[]
+  categories: string[]
+  skus: { sku_id: string; name: string | null }[]
+  error?: string
+}
+
+// --- 单值卡 (KPI snapshot): 当前值 + 同比/环比 + 同行分位 ---
+export interface MetricKpi {
+  metric_name: string
+  label: string            // 中文名
+  value: number | null     // 当前窗口聚合值 (sum 或 latest, 按指标语义)
+  unit: string             // '元' / '单' / '%' / '分' / '名' / ''
+  agg: 'sum' | 'latest' | 'avg'  // 聚合方式 (金额 sum, 评分 latest, 转化率 avg)
+  as_of: string | null
+  // 环比 (当前窗口 vs 上一个等长窗口)
+  prev_value: number | null
+  mom_pct: number | null   // (value-prev)/prev; null=无对比基准
+  // 同比 (vs 去年同期; 数据不足时 null)
+  yoy_value: number | null
+  yoy_pct: number | null
+  // 同行对标 (读 mvp_industry_benchmark; 没数据时全 null)
+  industry_avg: number | null
+  industry_top: number | null
+  percentile: number | null   // 0-1, 你在同行的分位
+  industry_rank: number | null
+  // 越小越好的指标 (rank 类) 翻转涨跌色用
+  lower_is_better: boolean
+}
+export interface AnalyticsKpiSnapshotResult {
+  ok: boolean
+  kpis: MetricKpi[]
+  error?: string
+}
+
+// --- 趋势线 (带同比环比序列叠加 + 可选同行基准线) ---
+export interface TrendPoint {
+  date: string
+  value: number | null
+  prev?: number | null      // 上一窗口对齐点 (环比线)
+  yoy?: number | null       // 去年同期对齐点 (同比线)
+  industry_avg?: number | null
+  industry_top?: number | null
+}
+export interface MetricTrend {
+  metric_name: string
+  label: string
+  unit: string
+  as_of: string | null
+  points: TrendPoint[]
+}
+export interface AnalyticsMetricSeriesArg extends AnalyticsQueryArg {
+  metric_names: string[]
+  with_compare?: boolean    // 默认 true: 带环比 (上窗口) + 同比 (去年)
+  with_benchmark?: boolean  // 默认 false: 带同行基准线
+}
+export interface AnalyticsMetricSeriesResult {
+  ok: boolean
+  trends: MetricTrend[]
+  error?: string
+}
+
+// --- 深度下钻 (一层一层按需展开, 不一次拉满) ---
+// level: 'platform' | 'category' | 'sku'. parent 指定上一层取值过滤.
+export interface AnalyticsDrilldownDeepArg extends AnalyticsQueryArg {
+  metric_name: string
+  level: 'platform' | 'category' | 'sku'
+  parent?: { platform?: string; category?: string }
+}
+export interface DrilldownNode {
+  key: string              // 该层取值 (platform 名 / category 名 / sku_id)
+  label: string            // 显示名 (sku 用 name)
+  value_sum: number
+  value_avg: number
+  row_count: number
+  share: number            // 占该层总量比 0-1
+  has_children: boolean    // platform/category 有下钻, sku 是叶子
+}
+export interface AnalyticsDrilldownDeepResult {
+  ok: boolean
+  metric_name: string
+  level: string
+  as_of: string | null
+  total: number
+  nodes: DrilldownNode[]
+  error?: string
+}
+
+// --- 漏斗 (曝光→点击→转化→支付) ---
+export interface FunnelStage {
+  key: string
+  label: string
+  value: number | null
+  // 相对上一阶段的转化率 0-1; 第一阶段 null
+  step_rate: number | null
+}
+export interface AnalyticsFunnelResult {
+  ok: boolean
+  as_of: string | null
+  stages: FunnelStage[]
+  error?: string
+}
+
+// --- 排行榜 (商品榜/货品结构): 某指标按 SKU 排序 ---
+export interface RankRow {
+  sku_id: string
+  sku_name: string | null
+  value: number
+  share: number            // 占总量 0-1
+}
+export interface AnalyticsRankArg extends AnalyticsQueryArg {
+  metric_name: string
+  top_n?: number           // 默认 20
+}
+export interface AnalyticsRankResult {
+  ok: boolean
+  metric_name: string
+  as_of: string | null
+  total: number
+  rows: RankRow[]
+  error?: string
+}
+
+// --- 5A 人群分层 (A1-A5 资产分布 + 行业 TOP 对标) ---
+export interface FiveALayer {
+  layer: string            // a1..a5
+  label: string            // 认知/吸引/问询/行动/拥护
+  value: number | null
+  prev_value: number | null
+  delta_pct: number | null
+}
+export interface AnalyticsFiveAResult {
+  ok: boolean
+  as_of: string | null
+  layers: FiveALayer[]
+  total: number | null
+  industry_rank: number | null    // 行业 5A 排名
+  // 行业 TOP20/50/100 标杆 (对比你的 total 看处于哪一档)
+  benchmark: { top20: number | null; top50: number | null; top100: number | null }
+  // A3 蓄水专项 (覆盖率 + 流入率)
+  a3_cover: number | null
+  a3_inflow_rate: number | null
+  error?: string
+}
+
+// --- 投后表现 (pipeline.assets ad_metrics "哪套内容真带货" 榜) ---
+export interface AssetPerfRow {
+  asset_id: string
+  sku_id: string | null
+  sku_name: string | null
+  kind: string | null      // image / video
+  roi: number | null
+  gmv: number | null
+  ctr: number | null       // 点击率
+  cvr: number | null       // 转化率
+  completion_rate: number | null  // 完播率
+  created_at: string | null
+}
+export interface AnalyticsAssetPerfResult {
+  ok: boolean
+  rows: AssetPerfRow[]
+  error?: string
+}
+
+// --- AI 综合经营分析 (KE REST; sibling agent 出, 未就绪 fail-open 降级) ---
+export interface AiAnalysisSection {
+  // 分层展示: observation (确定的观察) / hypothesis (推测的假设)
+  layer: 'observation' | 'hypothesis' | 'recommendation' | 'other'
+  title: string
+  body: string             // markdown
+  evidence?: string[]      // 可展开的证据 (指标/SQL/数值)
+}
+export interface AnalyticsAiAnalysisArg {
+  range: AnalyticsRange
+  filter?: AnalyticsFilter
+  focus?: string           // 老板临时关注点 (注入 prompt)
+  face?: 'owner' | 'operator'  // owner=经营诊断(默认) / operator=投放选品建议
+}
+export interface AnalyticsAiAnalysisResult {
+  ok: boolean
+  // 结构化分层 (KE 返结构化时用)
+  sections?: AiAnalysisSection[]
+  // 兜底纯文本 (KE 只返 markdown 时用)
+  markdown?: string
+  as_of?: string | null
+  error?: string
+  detail?: string
+}
+
+// --- 自然语言问数 (NL → 结果; KE REST; 未就绪 fail-open) ---
+export interface AnalyticsNlQueryArg {
+  question: string
+  range?: AnalyticsRange
+  filter?: AnalyticsFilter
+}
+export interface AnalyticsNlQueryResult {
+  ok: boolean
+  answer?: string          // markdown 回答
+  // 可选: 结构化结果 (表/序列), 有则前端渲染图表
+  table?: { columns: string[]; rows: (string | number | null)[][] }
+  error?: string
+  detail?: string
+}
+
+// --- 通用维表读取 (BI 2.0 14 张维表, 白名单防注入) ---
+export interface AnalyticsDimArg {
+  table: string                              // 维表名 (白名单内)
+  latestOnly?: boolean                       // 只取最新一天 (按各表日期列)
+  limit?: number                             // 默认 100, 上限 500
+  where?: Record<string, string | number>   // 等值过滤 (列名白名单校验)
+}
+export interface AnalyticsDimResult {
+  ok: boolean
+  table: string
+  columns: string[]                          // 列名 (按 DB 返回)
+  rows: Record<string, string | number | null>[]
+  error?: string
 }

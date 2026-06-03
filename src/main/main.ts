@@ -15,6 +15,38 @@ import { startResumeScheduler, stopResumeScheduler } from './resume-scheduler'
 import { initBrowserViewManager } from './browser-view-manager'
 import { restoreTabs } from './tab-store'
 import { detectClaudeCli } from './claude-cli-detector'
+import { logClientEvent, attachFlushOnExit } from './client-logger'
+
+// === Bug 记忆库 phase A+ (2026-05-28): main process 全局错误捕获 ===
+// 装在 require 模块加载阶段, 比 app.whenReady 还早, 这样启动崩也能落库.
+// fire-and-forget logClientEvent (内部 buffer + 5s/20 条 flush), 不抛错.
+process.on('uncaughtException', (err: Error) => {
+  // eslint-disable-next-line no-console
+  console.error('[uncaughtException]', err)
+  logClientEvent({
+    client: 'desktop',
+    event_type: 'electron_error',
+    severity: 'critical',
+    channel: 'uncaughtException',
+    result: { error: err?.message },
+    stack_trace: err?.stack,
+  })
+})
+process.on('unhandledRejection', (reason: unknown) => {
+  const msg = reason instanceof Error ? reason.message : String(reason)
+  const stack = reason instanceof Error ? reason.stack : undefined
+  // eslint-disable-next-line no-console
+  console.error('[unhandledRejection]', reason)
+  logClientEvent({
+    client: 'desktop',
+    event_type: 'electron_error',
+    severity: 'error',
+    channel: 'unhandledRejection',
+    result: { reason: msg },
+    stack_trace: stack,
+  })
+})
+attachFlushOnExit()
 
 // dev 模式用独立 userData 目录, 避免跟装好的 release 抢单实例 lock 互掐.
 // app.isPackaged === false 时挪去 omni-desktop-dev/ 子目录, settings.json / Cache /
@@ -40,6 +72,19 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    // Bug 记忆库 phase A+: 启动事件 (版本 + 平台, 方便反查"启动后 X 秒挂的")
+    logClientEvent({
+      client: 'desktop',
+      event_type: 'startup',
+      severity: 'info',
+      channel: 'app_ready',
+      payload: {
+        version: app.getVersion(),
+        platform: process.platform,
+        packaged: app.isPackaged,
+      },
+    })
+
     // === Settings migration: 旧版 0.1.0/0.1.1/0.1.2 默认 omniPgUrl 用错密码 'omni_pass' ===
     // 跟主仓库 .env 真实密码 'changeme_in_production' 不一致, pg-client 连不上 PG;
     // 老用户的 electron-store settings.json 已存了错密码, 必须代码自动改

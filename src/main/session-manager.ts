@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { cleanupTempMcpConfig } from './mcp-config'
-import { startClaudeRunner, type ClaudeRunner, type SpawnOptions } from './claude-runner'
+import { startClaudeRunner, type ClaudeRunner, type SpawnOptions, fetchBugInjectSummary } from './claude-runner'
 
 export interface ActiveSession {
   id: string
@@ -60,18 +60,26 @@ export class SessionManager extends EventEmitter {
     return sess
   }
 
-  spawn(id: string, prompt: string, allowedTools?: string[]): ClaudeRunner {
+  /**
+   * Bug 记忆库 phase A+ (2026-05-28): spawn 改 async, spawn 前拉一次 KE 未修 bug 摘要
+   * 塞 --append-system-prompt 让 Claude 主动避坑. 摘要 60s 缓存于 claude-runner 模块,
+   * 高频对话不会反复打 KE. KE 不可达时返空串静默 skip inject.
+   */
+  async spawn(id: string, prompt: string, allowedTools?: string[]): Promise<ClaudeRunner> {
     const sess = this.sessions.get(id)
     if (!sess) throw new Error(`session ${id} not opened`)
     if (sess.runner && !sess.runner.proc.killed) {
       sess.runner.cancel()
     }
+    // Bug 记忆库: 先拉未修 bug 摘要 (有缓存几乎零 latency)
+    const appendSystemPrompt = await fetchBugInjectSummary()
     const opts: SpawnOptions = {
       prompt,
       mcpConfigPath: sess.mcpConfigPath,
       resumeSessionId: sess.claudeSessionId || undefined,
       allowedTools,
       cwd: sess.projectDir || undefined,
+      appendSystemPrompt: appendSystemPrompt || undefined,
     }
     const runner = startClaudeRunner(opts)
     sess.runner = runner

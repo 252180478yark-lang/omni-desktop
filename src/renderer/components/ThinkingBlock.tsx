@@ -5,15 +5,17 @@ import { cn } from '@/lib/cn'
 interface Props {
   text: string
   durationMs?: number
+  /** 默认是否展开. 老板说"扩展输出"语义 — 最新 thinking 默认 open=true 让老板
+   *  马上看到推理过程, 不用手点; 历史 thinking 折叠节省视觉. caller 传 isLast. */
+  defaultOpen?: boolean
 }
 
 /**
  * Claude 的 thinking content (extended thinking 模式才有).
- * 默认折叠, 显示 "Claude 思考了 X 秒 · 点开看推理过程".
- * 展开后淡灰斜体显示原文 (简单的换行渲染, 不走完整 markdown 避免内嵌干扰).
+ * 最新 thinking 默认展开, 历史折叠. 展开后淡灰斜体显示原文.
  */
-export function ThinkingBlock({ text, durationMs }: Props) {
-  const [open, setOpen] = useState(false)
+export function ThinkingBlock({ text, durationMs, defaultOpen = false }: Props) {
+  const [open, setOpen] = useState(defaultOpen)
   const charCount = text.length
   const hint = durationMs
     ? `Claude 思考了 ${(durationMs / 1000).toFixed(1)} 秒`

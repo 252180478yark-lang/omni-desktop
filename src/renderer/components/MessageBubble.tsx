@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { User2 } from 'lucide-react'
@@ -8,12 +9,20 @@ import { ImageAttachment } from './attachments/ImageAttachment'
 import { VideoAttachment } from './attachments/VideoAttachment'
 import { JsonAttachment } from './attachments/JsonAttachment'
 import { MarkdownAttachment } from './attachments/MarkdownAttachment'
+import { MessageFeedback } from './MessageFeedback'
+import { BugReportButton } from './BugReportButton'
 
 interface Props {
   role: 'user' | 'assistant'
   text: string
   streaming?: boolean
   attachments?: ChatAttachment[]
+  // === 反馈飞轮 (2026-05-28 phase A) ===
+  // 给 assistant 消息渲染 👍 👎 按钮; user 消息不需要 (老板自己说的不评分)
+  // streaming 时也不显 (还在流, 评分太早). messageId/sessionId 缺一不显.
+  messageId?: string
+  sessionId?: string
+  toolUseIds?: string[]
 }
 
 /**
@@ -77,10 +86,24 @@ function renderAttachments(attachments: ChatAttachment[] | undefined) {
   )
 }
 
-export function MessageBubble({ role, text, streaming, attachments }: Props) {
+export function MessageBubble({ role, text, streaming, attachments, messageId, sessionId, toolUseIds }: Props) {
+  // hover 才出反馈按钮; popover 打开时父级 hover 状态可能因 popover 浮出消失,
+  // MessageFeedback 内部 popoverOpen 时强制 visible (不会真被隐藏)
+  const [hover, setHover] = useState(false)
+  // 反馈按钮显示条件: assistant 角色 + 非流式 + 有 id + 有文本
+  const canRateThisMessage =
+    role === 'assistant' && !streaming && !!messageId && !!sessionId && !!text
+  // Bug 报告按钮: 所有消息 (user/assistant) 都给, 非流式 + 有 sessionId 才显
+  // (spec: "所有消息(不只 assistant)右下角加 🐛")
+  const canBugReport = !streaming && !!sessionId && !!text
+
   if (role === 'user') {
     return (
-      <div className="flex gap-3 max-w-3xl self-end flex-row-reverse">
+      <div
+        className="flex gap-3 max-w-3xl self-end flex-row-reverse"
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+      >
         <div
           className={cn(
             'w-8 h-8 rounded-full shrink-0 flex items-center justify-center',
@@ -104,13 +127,28 @@ export function MessageBubble({ role, text, streaming, attachments }: Props) {
             </div>
           )}
           {renderAttachments(attachments)}
+          {/* Bug 报告 (user 消息只 🐛 不需要 👍👎) */}
+          {canBugReport && sessionId && (
+            <div className="not-prose flex justify-end">
+              <BugReportButton
+                sessionId={sessionId}
+                messageId={messageId}
+                visible={hover}
+                contextLabel="用户消息"
+              />
+            </div>
+          )}
         </div>
       </div>
     )
   }
 
   return (
-    <div className="flex gap-3 max-w-3xl self-start">
+    <div
+      className="flex gap-3 max-w-3xl self-start"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
       <div className="w-8 h-8 shrink-0 flex items-center justify-center">
         <Logo size={26} />
       </div>
@@ -129,6 +167,28 @@ export function MessageBubble({ role, text, streaming, attachments }: Props) {
           <span className="inline-block w-2 h-4 ml-0.5 bg-claude-accent dark:bg-claude-accentDark animate-cursor-blink align-middle" />
         )}
         {renderAttachments(attachments)}
+        {/* 反馈飞轮 (2026-05-28 phase A): hover 出 👍 👎 + 🐛 报 bug */}
+        {(canRateThisMessage || canBugReport) && sessionId && (
+          <div className="not-prose mt-1.5 flex justify-end items-center gap-2">
+            {canRateThisMessage && messageId && (
+              <MessageFeedback
+                sessionId={sessionId}
+                messageId={messageId}
+                text={text}
+                toolUseIds={toolUseIds}
+                visible={hover}
+              />
+            )}
+            {canBugReport && (
+              <BugReportButton
+                sessionId={sessionId}
+                messageId={messageId}
+                visible={hover}
+                contextLabel="助手消息"
+              />
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

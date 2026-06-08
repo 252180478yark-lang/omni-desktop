@@ -77,6 +77,17 @@ export interface UsageLimitInfo {
 
 const USAGE_LIMIT_RE = /Claude\s+AI\s+usage\s+limit\s+reached.*?(?:try\s+again\s+at\s+)?([\d:]+\s*[APap][Mm]?)?/i
 
+// 高频踩坑的工具路由, 直注 system prompt 最前 (CLAUDE.md 26k 那条规则常被淹没 / headless 不一定加载)。
+// 2026-06-09 实测: 老板「诊断 X 这个包」被错路由到 diagnose(诊断官) 而非 diagnose_audience_pack。
+// 工具已暴露(doctor live 78)、diagnose 文档也警告过, 但 LLM 仍选错 → 把硬规则提到 system prompt 顶。
+const ROUTING_DIRECTIVE = [
+  '【工具路由·硬规则·最高优先级】',
+  '- 用户说「诊断/看看 X 这个包 / 人群包 / 候选包 / 适不适合投 / 提纯 / 圈的人」, 或带了人群画像 CSV 附件',
+  '  → 必须调 mcp__omni__diagnose_audience_pack(人群包投前诊断); 禁止调 mcp__omni__diagnose。',
+  '  (上传的若是 地域寻味人/行业A4 直接用内置 candidate=diyu_xunwei / baseline_a4)。',
+  '- mcp__omni__diagnose(诊断官) 只用于「最近反馈/本周改进/趋势异动」, 话里没“包”时才用。',
+].join('\n')
+
 export function buildSpawnArgs(opts: SpawnOptions): string[] {
   const args = [
     '-p', opts.prompt,
@@ -96,9 +107,12 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (opts.maxTurns && opts.maxTurns > 0) {
     args.push('--max-turns', String(opts.maxTurns))
   }
-  // Bug 记忆库 phase A+: 把未修 bug 摘要塞进 system prompt 让 Claude 主动避坑
-  if (opts.appendSystemPrompt && opts.appendSystemPrompt.length > 0) {
-    args.push('--append-system-prompt', opts.appendSystemPrompt)
+  // 路由硬规则(常驻) + Bug 记忆库未修 bug 摘要(动态) 一起塞 --append-system-prompt 让 Claude 守规则+避坑
+  const appendParts = [ROUTING_DIRECTIVE, opts.appendSystemPrompt].filter(
+    (s): s is string => !!s && s.length > 0,
+  )
+  if (appendParts.length > 0) {
+    args.push('--append-system-prompt', appendParts.join('\n\n'))
   }
   return args
 }
@@ -160,9 +174,22 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
         ? 'claude.cmd'
         : 'claude'
 
+  // 思考预算: headless `claude -p` 默认 thinking budget=0 → 不吐 thinking 块 → 客户端"执行过程"
+  // 时间线看不到思考过程 (2026-06-09 实测: 设 MAX_THINKING_TOKENS 后 stream 才含 thinking 块)。
+  // 用户已显式设 env 则尊重不覆盖; 否则按设置值 (>0 开启) 注入。
+  const spawnEnv: NodeJS.ProcessEnv = { ...process.env }
+  if (!spawnEnv.MAX_THINKING_TOKENS) {
+    let budget = 0  // 默认关: headless thinking 明文为空(加密), 开了也看不到, 白花 token
+    try {
+      const v = getSettings().thinkingBudgetTokens
+      if (typeof v === 'number') budget = v
+    } catch { /* settings 不可达就用默认 */ }
+    if (budget > 0) spawnEnv.MAX_THINKING_TOKENS = String(budget)
+  }
+
   const proc = spawn(claudeCmd, args, {
     cwd: opts.cwd || process.cwd(),
-    env: { ...process.env },
+    env: spawnEnv,
     // stdin 用 'ignore' 不给 pipe — claude.exe 用 -p argv 传 prompt 不需要 stdin;
     // 之前 'pipe' 模式 Electron main process spawn 时 claude 看 stdin 不是 TTY 又没数据
     // 立刻退出 (task_done duration_ms=0 没 chunk), 改成 'ignore' 让 claude 不 try read stdin

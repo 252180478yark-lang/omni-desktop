@@ -233,8 +233,14 @@ function mergeMessage(prev: ChatMessage[], incoming: ChatMessage): ChatMessage[]
     const callIdx = prev.findIndex((m) => m.role === 'tool_call' && m.tool_use_id === incoming.tool_use_id)
     if (callIdx >= 0) {
       const next = [...prev]
-      next[callIdx] = { ...next[callIdx], tool_status: 'completed' }
+      next[callIdx] = { ...next[callIdx], tool_status: incoming.is_error ? 'error' : 'completed' }
       return [...next, incoming]
+    }
+    // 配不到 tool_call (chunk 丢/乱序) — 仍追加, 但 is_error 的孤儿结果没 chip 可翻红会"隐身",
+    // 落一条 warn 便于排查 (历史侧 history-reader 同样兜不住, 行为一致)。
+    if (incoming.is_error) {
+      // eslint-disable-next-line no-console
+      console.warn('[mergeMessage] is_error 的 tool_result 找不到配对 tool_call:', incoming.tool_use_id)
     }
   }
   return [...prev, incoming]

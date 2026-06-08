@@ -20,6 +20,7 @@ export function fmtMetric(value: number | null | undefined, unit: string): strin
   if (unit === '%') return (value * 100).toFixed(1) + '%'
   if (unit === '分') return value.toFixed(2) + '分'
   if (unit === '名') return '第' + Math.round(value) + '名'
+  if (unit === '名Δ') return (value > 0 ? '+' : '') + Math.round(value) + ' 名'  // 排名变化(delta), 带符号不加"第"
   if (unit === '元') return '¥' + fmtNum(value)
   return fmtNum(value) + (unit || '')
 }

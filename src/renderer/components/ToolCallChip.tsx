@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Check,
   ChevronDown,
@@ -9,7 +9,7 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react'
-import type { ChatMessage } from '@shared/types'
+import type { ChatMessage, ExecutionStep } from '@shared/types'
 import { cn } from '@/lib/cn'
 import { BugReportButton } from './BugReportButton'
 import { ToolFeedback } from './ToolFeedback'
@@ -47,6 +47,8 @@ interface Props {
   latencyMs?: number
   /** Bug 报告: 这条 tool call 所属的 session_id (用于 🐛 按钮记账, 可空) */
   sessionId?: string
+  /** 执行过程时间线: 最新一组默认展开 (老板"默认展开省手点"), 历史折叠 */
+  defaultOpen?: boolean
 }
 
 interface TraceInfo {
@@ -104,8 +106,12 @@ export function ToolCallChip({
   result,
   latencyMs,
   sessionId,
+  defaultOpen = false,
 }: Props) {
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen)
+  // defaultOpen 随"是否最新一组"变化 (时间线新增组时旧组翻 false) → 同步展开态,
+  // 否则 useState 只在 mount 取一次, 旧组 chip 会永远停在展开 (审查确认的 stale-prop bug)。
+  useEffect(() => { setOpen(defaultOpen) }, [defaultOpen])
   // Bug 报告 hover 状态 (跟 MessageBubble 同模式)
   const [hover, setHover] = useState(false)
 
@@ -125,6 +131,10 @@ export function ToolCallChip({
     if (!matchedResult) return { parsed: undefined, trace: null }
     return parseRawResult(matchedResult.rawResult)
   }, [matchedResult])
+
+  // 执行过程展开: 工具内部步骤 (Phase B, 随 result.steps 流转) + 可读结果小结 (折叠态也显示)
+  const innerSteps = useMemo(() => extractSteps(parsed), [parsed])
+  const resultSummary = useMemo(() => summarizeResult(toolName, parsed), [toolName, parsed])
 
   // 自动算 latency_ms: trace.latency_ms 优先, 其次 prop
   const effectiveLatencyMs = useMemo(() => {
@@ -202,6 +212,23 @@ export function ToolCallChip({
         )}
       </div>
 
+      {/* 折叠态可读小结: 一眼看出"这步干出了啥" (点一下展开看全貌) */}
+      {!open && resultSummary && (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className={cn(
+            'text-left text-[11px] pl-6 -mt-0.5 max-w-full truncate',
+            'text-claude-textSoft dark:text-claude-textSoftDark',
+            'hover:text-claude-text dark:hover:text-claude-textDark transition-colors',
+          )}
+          title={resultSummary}
+        >
+          <span className="opacity-50">↳ </span>
+          {resultSummary}
+        </button>
+      )}
+
       {/* === 展开态 === */}
       {open && (
         <div
@@ -212,6 +239,9 @@ export function ToolCallChip({
             'flex flex-col',
           )}
         >
+          {/* 内部步骤 (Phase B): 重工具吐出的执行步骤, 默认展开让老板看见怎么一步步推出来的 */}
+          {innerSteps && innerSteps.length > 0 && <StepsBlock steps={innerSteps} />}
+
           {/* input */}
           <Section title="input" data={args && Object.keys(args).length > 0 ? args : undefined} />
 
@@ -494,6 +524,122 @@ function CopyButton({ text, small }: { text: string; small?: boolean }) {
       </button>
     </span>
   )
+}
+
+// ─────────────────────────────────────────────────────────────
+// StepsBlock: 工具内部执行步骤 (Phase B) — 默认展开, 一行一步
+// ─────────────────────────────────────────────────────────────
+function StepsBlock({ steps }: { steps: ExecutionStep[] }) {
+  const [open, setOpen] = useState(true)
+  return (
+    <div
+      className={cn(
+        'border-b last:border-b-0 border-claude-borderSoft dark:border-claude-borderSoftDark',
+        'bg-claude-accentBg/20 dark:bg-claude-accentBgDark/20',
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className={cn(
+          'w-full flex items-center gap-2 px-3 py-1.5 text-left',
+          'hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark transition-colors',
+        )}
+      >
+        {open ? (
+          <ChevronDown className="w-3 h-3 text-claude-accent dark:text-claude-accentDark" />
+        ) : (
+          <ChevronRight className="w-3 h-3 text-claude-accent dark:text-claude-accentDark" />
+        )}
+        <span className="text-[11px] font-semibold text-claude-text dark:text-claude-textDark">
+          内部步骤
+        </span>
+        <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark font-mono">
+          · {steps.length} 步
+        </span>
+      </button>
+      {open && (
+        <ol className="px-3 pb-2 pt-0.5 space-y-1">
+          {steps.map((s, idx) => (
+            <li key={s.i ?? idx} className="flex items-start gap-2 text-[11px] leading-snug">
+              <span className="shrink-0 w-3 text-center" aria-hidden>{stepStatusDot(s.status)}</span>
+              <span className="font-mono text-claude-textWeak dark:text-claude-textWeakDark shrink-0">
+                {s.i ?? idx + 1}.
+              </span>
+              <span className="text-claude-text dark:text-claude-textDark font-medium shrink-0">
+                {s.label}
+              </span>
+              {s.detail && (
+                <span className="text-claude-textSoft dark:text-claude-textSoftDark min-w-0 break-words">
+                  — {s.detail}
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+/** 步骤状态点: ok ✓绿 / skip ◦灰 / warn !琥珀 / error ✗红 */
+function stepStatusDot(status?: 'ok' | 'skip' | 'warn' | 'error') {
+  if (status === 'error') return <span className="text-claude-error">✗</span>
+  if (status === 'warn') return <span className="text-amber-500">!</span>
+  if (status === 'skip') return <span className="text-claude-textWeak dark:text-claude-textWeakDark">◦</span>
+  return <span className="text-claude-success">✓</span>
+}
+
+const VALID_STEP_STATUS = new Set(['ok', 'skip', 'warn', 'error'])
+
+/** 从 parsed result 抽工具内部 steps (Phase B 契约: steps[]{i,label,detail?,status?}) */
+function extractSteps(parsed: unknown): ExecutionStep[] | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const s = (parsed as { steps?: unknown }).steps
+  if (!Array.isArray(s) || s.length === 0) return null
+  const out = s
+    .filter(
+      (x): x is ExecutionStep =>
+        !!x && typeof x === 'object' && typeof (x as { label?: unknown }).label === 'string',
+    )
+    .map((x, idx) => ({
+      i: typeof x.i === 'number' ? x.i : idx + 1,
+      label: x.label,
+      detail: typeof x.detail === 'string' ? x.detail : undefined,
+      // 越界 status 不当 ok 蒙混 (审查: 非枚举值会被 stepStatusDot 当绿✓) → 置空走中性
+      status: VALID_STEP_STATUS.has(x.status as string) ? x.status : undefined,
+    }))
+  return out.length > 0 ? out : null
+}
+
+/** 折叠态可读小结: 已知重工具拼"价值/需求/定位", 通用回退取短字段 (没有就 null 不显示) */
+function summarizeResult(_toolName: string, parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== 'object') return null
+  const o = parsed as Record<string, unknown>
+  if (o.ok === false) {
+    const err =
+      (typeof o.error === 'string' && o.error) ||
+      (typeof o.hint === 'string' && o.hint) ||
+      '失败'
+    return `✗ ${err}`
+  }
+  const parts: string[] = []
+  const pos =
+    o.position && typeof o.position === 'object'
+      ? (o.position as Record<string, unknown>).label
+      : undefined
+  if (typeof o.value_verdict === 'string') parts.push(`价值 ${o.value_verdict}`)
+  if (typeof o.demand_verdict === 'string') parts.push(`需求 ${o.demand_verdict}`)
+  if (typeof pos === 'string') parts.push(`定位 ${pos}`)
+  if (parts.length > 0) return parts.join(' · ')
+  for (const k of ['summary', 'answer', 'one_liner']) {
+    const v = o[k]
+    if (typeof v === 'string' && v.trim()) {
+      const nl = v.indexOf('\n')
+      return (nl >= 0 ? v.slice(0, nl) : v).trim().slice(0, 110)
+    }
+  }
+  return null
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -49,8 +49,10 @@ import {
   IPC_ANALYTICS_AI_ANALYSIS,
   IPC_ANALYTICS_NL_QUERY,
   IPC_ANALYTICS_DIM,
+  IPC_ANALYTICS_CONTENT_PRODUCTION,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
+  IPC_MEDIA_DOWNLOAD,
 } from '@shared/ipc-channels'
 import type {
   SessionState, ChatMessage, RendererPushEvent,
@@ -73,7 +75,9 @@ import type {
   AnalyticsAiAnalysisArg, AnalyticsAiAnalysisResult,
   AnalyticsNlQueryArg, AnalyticsNlQueryResult,
   AnalyticsDimArg, AnalyticsDimResult,
+  AnalyticsContentProductionResult,
   PlatformLoginResult, PlatformAuthStatusResult,
+  IpcMediaDownloadArg, MediaDownloadResult,
 } from '@shared/types'
 
 const api = {
@@ -89,6 +93,9 @@ const api = {
   decideGate: (arg: IpcDecideGateArg): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC_DECIDE_GATE, arg),
   uploadFile: (arg: IpcUploadFileArg): Promise<{ url: string; filename: string; size: number; mime: string }> =>
     ipcRenderer.invoke(IPC_UPLOAD_FILE, arg),
+  // 全量多模态: 内联图/视频"下载"按钮 → main 弹保存框落盘
+  downloadMedia: (arg: IpcMediaDownloadArg): Promise<MediaDownloadResult> =>
+    ipcRenderer.invoke(IPC_MEDIA_DOWNLOAD, arg),
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke(IPC_GET_SETTINGS),
   updateSettings: (patch: Partial<AppSettings>): Promise<AppSettings> => ipcRenderer.invoke(IPC_UPDATE_SETTINGS, patch),
   detectClaude: (): Promise<string | null> => ipcRenderer.invoke(IPC_DETECT_CLAUDE),
@@ -171,6 +178,8 @@ const api = {
       ipcRenderer.invoke(IPC_ANALYTICS_NL_QUERY, arg),
     dim: (arg: AnalyticsDimArg): Promise<AnalyticsDimResult> =>
       ipcRenderer.invoke(IPC_ANALYTICS_DIM, arg),
+    contentProduction: (): Promise<AnalyticsContentProductionResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_CONTENT_PRODUCTION),
   },
   // === 平台登录 (2026-06-03) ===
   platformLogin: (platform: string): Promise<PlatformLoginResult> =>

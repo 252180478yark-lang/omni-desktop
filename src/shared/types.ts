@@ -46,6 +46,9 @@ export interface ChatMessage {
   // role='tool_result' 时 - 多模态附件
   attachments?: ChatAttachment[]
   raw_result?: unknown
+  // tool 调用失败标记 (claude stream-json tool_result.is_error). 挂在 tool_result 上;
+  // mergeMessage / history-reader 据此把配对 tool_call 的 tool_status 翻成 'error' (红叉).
+  is_error?: boolean
   // role='human_gate' 时
   gate_short_id?: string
   gate_summary?: string
@@ -66,6 +69,17 @@ export interface ChatAttachment {
   // link
   href?: string
   label?: string
+}
+
+// === 工具内部执行步骤 (执行过程展开 · Phase B) ===
+// 重工具 (diagnose_audience_pack / generate_business_analysis 等) 在返回 dict 里挂 steps[],
+// 随 tool_result.raw_result 流转 (不占新 IPC); 客户端"执行过程"时间线把它按步骤渲染,
+// 让老板看见"这张卡是怎么一步步推出来的"(黑盒 → 透明).
+export interface ExecutionStep {
+  i: number
+  label: string
+  detail?: string
+  status?: 'ok' | 'skip' | 'warn' | 'error'
 }
 
 // === Session 状态 ===
@@ -113,6 +127,21 @@ export interface IpcSendPromptArg { session_id: string; prompt: string; attachme
 export interface IpcCancelArg { session_id: string }
 export interface IpcDecideGateArg { short_id: string; decision: 'approved' | 'rejected'; note?: string }
 export interface IpcUploadFileArg { session_id: string; file: { name: string; type: string; data: ArrayBuffer } }
+
+// === 全量多模态 (2026-06-08): 内联媒体下载 ===
+// url 三态 (omni-file:// 本地 / data: base64 / http(s) 远程) 统一交 main 弹保存框落盘.
+export interface IpcMediaDownloadArg {
+  url: string
+  // 建议文件名 (renderer 从 label/alt 给; main 兜底用 url 推 + 时间戳)
+  suggested_name?: string
+}
+export interface MediaDownloadResult {
+  ok: boolean
+  // 用户取消保存对话框时 canceled=true (非错误)
+  canceled?: boolean
+  path?: string
+  error?: string
+}
 
 // === 反馈飞轮 (2026-05-28 phase A) ===
 // 老板对一条 AI 消息打 👍/👎, 后端落 mcp.message_ratings
@@ -458,6 +487,11 @@ export interface AppSettings {
   // 用户级 ~/.claude/skills/ 55 个 + plugin skills 跟 cwd 无关永远可用.
   // createSession 不传 project_dir 时 fallback 用这个.
   defaultProjectDir: string
+  // === claude spawn 思考预算 (MAX_THINKING_TOKENS env) ===
+  // 默认 0(关)。2026-06-09 实测: Opus 4.8 headless 即便开了 thinking, 返回的也是**加密 thinking**
+  // (明文为空、只有 signature) → 客户端看不到思维链原文; 所以开了纯白花 token。
+  // >0 = 让模型多想提质量(过程仍看不到); 映射 MAX_THINKING_TOKENS (用户已显式设 env 则尊重不覆盖)。
+  thinkingBudgetTokens: number
   // === omni 服务起停脚本 (.bat) 路径 ===
   // 桌面已有"启动 omni.bat"/"关闭 omni.bat" 是 SoT, 不在 desktop 仓库重写
   omniStartScript: string
@@ -723,5 +757,23 @@ export interface AnalyticsDimResult {
   table: string
   columns: string[]                          // 列名 (按 DB 返回)
   rows: Record<string, string | number | null>[]
+  error?: string
+}
+
+// --- 内容效果 / 出片产能 (蓝图 §6.1 三层视图之"内容效果"; 读 pipeline schema) ---
+export interface ContentFunnelStage { key: string; label: string; count: number }
+export interface ContentTypeSlice { key: string; label: string; count: number; adopted: number }
+export interface ContentTimePoint { week: string; count: number }
+export interface AnalyticsContentProductionResult {
+  ok: boolean
+  as_of: string | null
+  funnel: ContentFunnelStage[]               // 卖点矩阵→人群报告→脚本→素材 产能漏斗
+  script_kinds: ContentTypeSlice[]           // 脚本按 kind
+  asset_types: ContentTypeSlice[]            // 素材按 asset_type
+  timeline: ContentTimePoint[]               // 素材按周
+  totals: {
+    matrix_runs: number; audience_runs: number; scripts: number; assets: number
+    assets_adopted: number; assets_with_metrics: number
+  }
   error?: string
 }

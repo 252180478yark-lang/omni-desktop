@@ -15,6 +15,7 @@ import { BarChart3, RefreshCw, X } from 'lucide-react'
 import { GlobalControls } from './analysis/GlobalControls'
 import { BossPanel } from './analysis/BossPanel'
 import { OperatorPanel } from './analysis/OperatorPanel'
+import { ContentEffectPanel } from './analysis/ContentEffectPanel'
 import { AnalyticsControlsProvider } from '@/hooks/useAnalyticsControls'
 import type {
   AnalyticsAnomaliesResult, AnalyticsProposalsResult, AnomalyCard, ProposalCard,
@@ -25,7 +26,7 @@ interface Props {
   onClose: () => void
 }
 
-type Face = 'boss' | 'operator'
+type Face = 'boss' | 'operator' | 'content'
 
 export function AnalysisView({ onClose }: Props) {
   return (
@@ -93,7 +94,7 @@ function AnalysisViewInner({ onClose }: Props) {
         <h2 className="text-sm font-semibold text-claude-text dark:text-claude-textDark">分析</h2>
         {/* 两面切换 */}
         <div className="inline-flex rounded-claude-md bg-claude-bgSoft dark:bg-claude-bgSoftDark p-0.5 ml-1">
-          {(['boss', 'operator'] as Face[]).map((f) => (
+          {(['boss', 'operator', 'content'] as Face[]).map((f) => (
             <button
               key={f}
               type="button"
@@ -105,7 +106,7 @@ function AnalysisViewInner({ onClose }: Props) {
                   : 'text-claude-textWeak dark:text-claude-textWeakDark hover:text-claude-text dark:hover:text-claude-textDark',
               )}
             >
-              {f === 'boss' ? '老板面' : '操盘手面'}
+              {f === 'boss' ? '老板面' : f === 'operator' ? '操盘手面' : '内容面'}
             </button>
           ))}
         </div>
@@ -145,8 +146,10 @@ function AnalysisViewInner({ onClose }: Props) {
             onExplain={onExplain}
             onResolve={onResolve}
           />
-        ) : (
+        ) : face === 'operator' ? (
           <OperatorPanel />
+        ) : (
+          <ContentEffectPanel />
         )}
       </div>
     </div>

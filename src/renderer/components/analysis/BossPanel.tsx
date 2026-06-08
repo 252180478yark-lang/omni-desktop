@@ -22,6 +22,21 @@ const BOSS_KPIS = [
   'gmv_paid', 'buyer_count', 'pay_conversion', 'experience_score',
   'product_click_uv', 'product_show_uv', 'asset_5a_total', 'industry_rank',
 ]
+// 行业位置 (赛道排第几 + 涨跌) — 蓝图 §老板面 ②行业位置卡
+const BOSS_RANK_KPIS = [
+  'industry_pay_rank', 'industry_pay_rank_change', 'industry_card_pay_rank',
+  'industry_live_pay_rank', 'industry_video_pay_rank', 'search_brand_rank',
+]
+// 服务健康红线 (体验 3 子分 + 好评/差评 + 退款) — 蓝图 §老板面 ③服务健康红线
+const BOSS_SERVICE_KPIS = [
+  'experience_goods_score', 'experience_logistics_score', 'experience_service_score',
+  'positive_comment_rate', 'positive_comment_rate_peers', 'refund_rate',
+]
+// 品牌资产 (NSR 口碑 + 心智) — 蓝图 §老板面 ⑦品牌心智+NSR
+const BOSS_BRAND_KPIS = [
+  'brand_nsr', 'brand_positive_rate', 'brand_preference',
+  'brand_mind_association', 'brand_mind_industry_rank', 'new_usr_pay_amt_ratio',
+]
 
 type SubTab = 'status' | 'trend' | 'problem'
 
@@ -56,6 +71,15 @@ export function BossPanel(props: Props) {
             <TrendChart metric={trendMetric} />
             <FunnelChart />
           </div>
+          <KpiSection title="行业位置" hint="赛道排第几 · 排名涨跌"
+            metrics={BOSS_RANK_KPIS} activeMetric={trendMetric}
+            onPick={(m) => { setTrendMetric(m); setSub('trend') }} />
+          <KpiSection title="服务健康红线" hint="体验子分 · 好评率 vs 同行 · 退款"
+            metrics={BOSS_SERVICE_KPIS} activeMetric={trendMetric}
+            onPick={(m) => { setTrendMetric(m); setSub('trend') }} />
+          <KpiSection title="品牌资产" hint="NSR 口碑 · 心智联想"
+            metrics={BOSS_BRAND_KPIS} activeMetric={trendMetric}
+            onPick={(m) => { setTrendMetric(m); setSub('trend') }} />
           <AiAnalysisPanel />
         </>
       )}
@@ -123,6 +147,24 @@ function SubTabs({ value, onChange }: { value: SubTab; onChange: (t: SubTab) => 
         </button>
       ))}
     </div>
+  )
+}
+
+// 一个带标题的 KPI 分组 (行业位置 / 服务健康 / 品牌资产)
+function KpiSection({
+  title, hint, metrics, activeMetric, onPick,
+}: {
+  title: string; hint?: string; metrics: string[]
+  activeMetric?: string; onPick?: (m: string) => void
+}) {
+  return (
+    <section>
+      <div className="flex items-center gap-2 mb-2 pl-1">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-claude-textSoft dark:text-claude-textSoftDark">{title}</h3>
+        {hint && <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark">{hint}</span>}
+      </div>
+      <KpiGrid metrics={metrics} activeMetric={activeMetric} onPick={onPick} />
+    </section>
   )
 }
 

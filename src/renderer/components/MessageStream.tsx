@@ -1,13 +1,67 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Loader2, Wrench } from 'lucide-react'
 import type { ChatMessage } from '@shared/types'
 import type { ActiveToolHint, AgentStatus } from '@/hooks/useAgentChat'
 import { MessageBubble } from './MessageBubble'
-import { ToolCallChip } from './ToolCallChip'
 import { ToolResultCard } from './ToolResultCard'
 import { HumanGateCard } from './HumanGateCard'
 import { ThinkingBlock } from './ThinkingBlock'
+import { ExecutionTimeline } from './ExecutionTimeline'
 import { cn } from '@/lib/cn'
+
+/** 过程消息：思考 / 工具调用 / 工具返回 — 收拢进"执行过程"时间线 */
+function isProcessMessage(m: ChatMessage): boolean {
+  return (m.role === 'system' && !!m.text) || m.role === 'tool_call' || m.role === 'tool_result'
+}
+
+type RenderItem =
+  | { kind: 'msg'; m: ChatMessage }
+  | { kind: 'timeline'; id: string; group: ChatMessage[] }
+
+/**
+ * 把连续的过程消息收拢成时间线项；其余消息（user/assistant/gate/纯思考）原样成项。
+ * 只有含 tool_call 的过程组才包成时间线；纯思考组拆回 ThinkingBlock（保持原观感）。
+ */
+function buildRenderItems(messages: ChatMessage[]): RenderItem[] {
+  const items: RenderItem[] = []
+  let buf: ChatMessage[] = []
+  const flush = () => {
+    if (buf.length === 0) return
+    if (buf.some((m) => m.role === 'tool_call')) {
+      items.push({ kind: 'timeline', id: `tl-${buf[0].id}`, group: buf })
+    } else {
+      for (const m of buf) items.push({ kind: 'msg', m })
+    }
+    buf = []
+  }
+  for (const m of messages) {
+    if (isProcessMessage(m)) {
+      buf.push(m)
+    } else {
+      flush()
+      items.push({ kind: 'msg', m })
+    }
+  }
+  flush()
+  return items
+}
+
+/** assistant 消息后向收集相邻 tool_use_id（反馈飞轮 phase A：评一条消息带上它调的工具） */
+function collectToolUseIds(messages: ChatMessage[]): Map<string, string[]> {
+  const map = new Map<string, string[]>()
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i].role !== 'assistant') continue
+    const collected: string[] = []
+    for (let j = i + 1; j < messages.length; j++) {
+      const next = messages[j]
+      if (next.role === 'tool_call' && next.tool_use_id) collected.push(next.tool_use_id)
+      else if (next.role === 'tool_result') continue
+      else break
+    }
+    if (collected.length > 0) map.set(messages[i].id, collected)
+  }
+  return map
+}
 
 interface Props {
   messages: ChatMessage[]
@@ -35,83 +89,55 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
   }, [messages.length, status])
 
   // 找最新一个 thinking (role='system'+text) 让它默认展开, 其他折叠
-  // 老板话术: "把思考思路都扩展输出给用户" — 默认展开省手点
-  const lastThinkingId = (() => {
+  // 老板话术: "把思考思路都扩展输出给用户" — 默认展开省手点 (仅独立思考块; 时间线内思考自带折叠)
+  const lastThinkingId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
-      if (m.role === 'system' && m.text) return m.id
+      if (messages[i].role === 'system' && messages[i].text) return messages[i].id
     }
     return null
-  })()
+  }, [messages])
+
+  // 过程消息收拢成"执行过程"时间线; 其余原样
+  const items = useMemo(() => buildRenderItems(messages), [messages])
+  // 最新一组时间线默认展开 (老板"默认展开省手点"); 历史组折叠
+  const lastTimelineId = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i].kind === 'timeline') return (items[i] as { id: string }).id
+    }
+    return null
+  }, [items])
+  const toolUseIdsByAssistant = useMemo(() => collectToolUseIds(messages), [messages])
+  const lastMsgId = messages.length > 0 ? messages[messages.length - 1].id : null
 
   return (
     <div className="flex-1 overflow-y-auto px-6 pb-32 pt-6 bg-claude-bg dark:bg-claude-bgDark">
       <div className="max-w-3xl mx-auto flex flex-col gap-5">
-        {messages.map((m, idx) => {
-          const isLast = idx === messages.length - 1
+        {items.map((it) => {
+          if (it.kind === 'timeline') {
+            return (
+              <ExecutionTimeline
+                key={it.id}
+                group={it.group}
+                allMessages={messages}
+                latest={it.id === lastTimelineId}
+                sessionId={it.group[0]?.session_id}
+              />
+            )
+          }
+
+          const m = it.m
 
           if (m.role === 'user' || m.role === 'assistant') {
-            // 反馈飞轮 phase A: 给 assistant 消息收集相邻 tool_call 的 tool_use_id
-            // (chunk 里 text + tool_use 同一 message.id 但 ChatMessage 里被拆成多条;
-            // 走后向收集到下一个非 tool 消息为止)
-            let toolUseIds: string[] | undefined
-            if (m.role === 'assistant') {
-              const collected: string[] = []
-              for (let j = idx + 1; j < messages.length; j++) {
-                const next = messages[j]
-                if (next.role === 'tool_call' && next.tool_use_id) {
-                  collected.push(next.tool_use_id)
-                } else if (next.role === 'tool_result') {
-                  // tool_result 跳过 (跟同 tool_use 的 tool_call 配对)
-                  continue
-                } else {
-                  break
-                }
-              }
-              if (collected.length > 0) toolUseIds = collected
-            }
             return (
               <MessageBubble
                 key={m.id}
                 role={m.role}
                 text={m.text || ''}
-                streaming={m.role === 'assistant' && isLast && status === 'thinking'}
+                streaming={m.role === 'assistant' && m.id === lastMsgId && status === 'thinking'}
                 messageId={m.id}
                 sessionId={m.session_id}
-                toolUseIds={toolUseIds}
+                toolUseIds={m.role === 'assistant' ? toolUseIdsByAssistant.get(m.id) : undefined}
               />
-            )
-          }
-
-          if (m.role === 'tool_call') {
-            return (
-              <div key={m.id} className="self-start ml-11">
-                <ToolCallChip
-                  toolName={m.tool_name || ''}
-                  args={m.tool_args}
-                  status={m.tool_status || 'pending'}
-                  toolUseId={m.tool_use_id}
-                  messages={messages}
-                  sessionId={m.session_id}
-                />
-              </div>
-            )
-          }
-
-          if (m.role === 'tool_result') {
-            // 切片 5: raw JSON / trace 由 ToolCallChip 展开渲染, 这里只渲染
-            // 视觉附件 (image/video/markdown/table). 没附件就跳过 (chip 那边已显示)
-            const visualAttachments = (m.attachments || []).filter(
-              (a) => a.type !== 'json',
-            )
-            if (visualAttachments.length === 0) return null
-            return (
-              <div key={m.id} className="self-start ml-11">
-                <ToolResultCard
-                  attachments={visualAttachments}
-                  rawResult={m.raw_result}
-                />
-              </div>
             )
           }
 
@@ -127,7 +153,7 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
             )
           }
 
-          // claude extended thinking content (从 system 类 chunk 来)
+          // 独立思考块 (没跟工具同组; 从 system 类 chunk 来)
           if (m.role === 'system' && m.text) {
             return (
               <ThinkingBlock
@@ -135,6 +161,17 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
                 text={m.text}
                 defaultOpen={m.id === lastThinkingId}
               />
+            )
+          }
+
+          // 落单的 tool_result (没配对 tool_call): 只渲染视觉附件 (image/video/markdown/table)
+          if (m.role === 'tool_result') {
+            const visualAttachments = (m.attachments || []).filter((a) => a.type !== 'json')
+            if (visualAttachments.length === 0) return null
+            return (
+              <div key={m.id} className="self-start ml-11">
+                <ToolResultCard attachments={visualAttachments} rawResult={m.raw_result} />
+              </div>
             )
           }
 

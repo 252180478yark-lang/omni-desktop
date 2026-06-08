@@ -370,10 +370,47 @@ const METRIC_META: Record<string, MetricMeta> = {
   // 排名类 → latest, 越小越好
   industry_rank: { label: '行业排名', unit: '名', agg: 'latest', lower_is_better: true },
   industry_rank_5a: { label: '5A 行业排名', unit: '名', agg: 'latest', lower_is_better: true },
-  industry_rank_diff: { label: '行业排名变化', unit: '名', agg: 'latest' },
+  industry_rank_diff: { label: '行业排名变化', unit: '名Δ', agg: 'latest' },
   search_brand_rank: { label: '搜索品牌排名', unit: '名', agg: 'latest', lower_is_better: true },
   gmv_share_best_selling: { label: '爆款 GMV 占比', unit: '%', agg: 'latest' },
   gmv_share_normal: { label: '常规款 GMV 占比', unit: '%', agg: 'latest' },
+  // ── BI 2.0 第1/3批 诊断标量补全 (落库已有, 之前无 META → 现做成 KPI 卡可见) ──
+  // 行业排名 (越小越好; 涨跌/变化是 delta 走中性着色)
+  industry_pay_rank: { label: '行业支付排名', unit: '名', agg: 'latest', lower_is_better: true },
+  industry_pay_rank_change: { label: '支付排名变化', unit: '名Δ', agg: 'latest' },
+  industry_card_pay_rank: { label: '商品卡支付排名', unit: '名', agg: 'latest', lower_is_better: true },
+  industry_live_pay_rank: { label: '直播支付排名', unit: '名', agg: 'latest', lower_is_better: true },
+  industry_video_pay_rank: { label: '视频支付排名', unit: '名', agg: 'latest', lower_is_better: true },
+  // 服务健康 (好评率 / 同行好评率 / 差评数)
+  positive_comment_rate: { label: '好评率', unit: '%', agg: 'latest' },
+  positive_comment_rate_peers: { label: '同行好评率', unit: '%', agg: 'latest' },
+  negative_count: { label: '差评数', unit: '条', agg: 'latest', lower_is_better: true },
+  // 投放 / 转化诊断 (snapshot 走 latest, 避免跨日错误求和)
+  ad_costed_amt: { label: '广告消耗', unit: '元', agg: 'sum' },
+  show_click_rate: { label: '曝光点击率', unit: '%', agg: 'latest' },
+  click_pay_rate: { label: '点击支付率', unit: '%', agg: 'latest' },
+  income_amt: { label: '商品收入', unit: '元', agg: 'latest' },
+  // 新老客
+  new_usr_pay_amt: { label: '新客支付额', unit: '元', agg: 'latest' },
+  new_usr_pay_amt_ratio: { label: '新客支付占比', unit: '%', agg: 'latest' },
+  old_usr_pay_amt: { label: '老客支付额', unit: '元', agg: 'latest' },
+  // 货品头部 / 价格带
+  top_sku_gmv_paid: { label: '头部 SKU 支付额', unit: '元', agg: 'latest' },
+  top_sku_gmv_net: { label: '头部 SKU 结算额', unit: '元', agg: 'latest' },
+  category_top_band_gmv_ratio: { label: '主力价格带 GMV 占比', unit: '%', agg: 'latest' },
+  // 搜索诊断
+  search_core_pay_amt: { label: '搜索核心支付额', unit: '元', agg: 'latest' },
+  search_click_ratio: { label: '搜索点击率', unit: '%', agg: 'latest' },
+  // 品牌资产 (NSR / 声量 / 心智)
+  brand_nsr: { label: '品牌 NSR 净推荐', unit: '%', agg: 'latest' },
+  brand_positive_rate: { label: '品牌好评声量', unit: '%', agg: 'latest' },
+  brand_negative_rate: { label: '品牌差评声量', unit: '%', agg: 'latest', lower_is_better: true },
+  brand_mind_association: { label: '品牌心智联想', unit: '人', agg: 'latest' },
+  brand_mind_industry_rank: { label: '心智行业排名', unit: '名', agg: 'latest', lower_is_better: true },
+  brand_preference: { label: '品牌偏好度', unit: '%', agg: 'latest' },
+  // 待办 (越少越好)
+  todo_unsend_cnt: { label: '待发货', unit: '单', agg: 'latest', lower_is_better: true },
+  todo_aftersale_cnt: { label: '待售后', unit: '单', agg: 'latest', lower_is_better: true },
 }
 function metaOf(metric: string): MetricMeta {
   return METRIC_META[metric] || { label: metric, unit: '', agg: 'sum' }
@@ -942,6 +979,75 @@ const DIM_WHITELIST: Record<string, { orderBy: string; dateCol?: string }> = {
   mvp_compete_product:      { orderBy: 'rank ASC', dateCol: 'date' },
   mvp_realtime_hotword:     { orderBy: 'rank ASC NULLS LAST', dateCol: 'date' },
   mvp_industry_benchmark:   { orderBy: 'date DESC', dateCol: 'date' },
+  // migration 042: 服务健康(差评) + 流量入口
+  mvp_negative_comment_tag: { orderBy: 'comment_count DESC NULLS LAST', dateCol: 'date' },
+  mvp_comment_tag_agg:      { orderBy: 'aggr_count DESC NULLS LAST', dateCol: 'date' },
+  mvp_flow_entry_structure: { orderBy: 'brand_type, dimension', dateCol: 'date' },
+}
+
+// ─────────────────────────── 内容效果 / 出片产能 (蓝图 §6.1) ───────────────────────────
+// 读 pipeline schema(matrix_runs→audience_runs→scripts→assets)算内容引擎产能。
+// 全 fail-open。投后回传覆盖(assets_with_metrics)若为 0 → 前端提示"去 record_ad_metrics 回传"。
+const SCRIPT_KIND_LABEL: Record<string, string> = {
+  video_soft_ad: '软广', video_planting: '种草', video_harvest: '收割',
+  graphic_harvest: '图文收割', product_main_image: '主图', product_detail_page: '详情页',
+}
+const ASSET_TYPE_LABEL: Record<string, string> = {
+  image: '分镜图', character_sheet: '角色定妆', image_first: '首帧',
+  image_last: '尾帧', video: '视频',
+}
+
+export async function contentProduction(): Promise<import('@shared/types').AnalyticsContentProductionResult> {
+  const empty = {
+    ok: true as const, as_of: null,
+    funnel: [] as import('@shared/types').ContentFunnelStage[],
+    script_kinds: [] as import('@shared/types').ContentTypeSlice[],
+    asset_types: [] as import('@shared/types').ContentTypeSlice[],
+    timeline: [] as import('@shared/types').ContentTimePoint[],
+    totals: { matrix_runs: 0, audience_runs: 0, scripts: 0, assets: 0, assets_adopted: 0, assets_with_metrics: 0 },
+  }
+  const pool = getPgPool()
+  try {
+    const [mr, ar, sc, asRow, kinds, types, tl] = await Promise.all([
+      pool.query<{ n: string }>(`SELECT count(*) n FROM pipeline.matrix_runs`),
+      pool.query<{ n: string }>(`SELECT count(*) n FROM pipeline.audience_runs`),
+      pool.query<{ n: string; ad: string }>(`SELECT count(*) n, count(*) FILTER (WHERE status='adopted') ad FROM pipeline.scripts`),
+      pool.query<{ n: string; ad: string; wm: string; mx: Date }>(
+        `SELECT count(*) n, count(*) FILTER (WHERE status='adopted') ad,
+                count(*) FILTER (WHERE ad_metrics IS NOT NULL AND ad_metrics <> '{}'::jsonb) wm,
+                max(created_at) mx FROM pipeline.assets`),
+      pool.query<{ k: string; n: string; ad: string }>(
+        `SELECT COALESCE(kind,'(未分类)') k, count(*) n, count(*) FILTER (WHERE status='adopted') ad
+           FROM pipeline.scripts GROUP BY kind ORDER BY count(*) DESC`),
+      pool.query<{ at: string; n: string; ad: string }>(
+        `SELECT COALESCE(asset_type,'(未分类)') at, count(*) n, count(*) FILTER (WHERE status='adopted') ad
+           FROM pipeline.assets GROUP BY asset_type ORDER BY count(*) DESC`),
+      pool.query<{ wk: Date; n: string }>(
+        `SELECT date_trunc('week', created_at)::date wk, count(*) n
+           FROM pipeline.assets GROUP BY 1 ORDER BY 1`),
+    ])
+    const totals = {
+      matrix_runs: num(mr.rows[0]?.n), audience_runs: num(ar.rows[0]?.n),
+      scripts: num(sc.rows[0]?.n), assets: num(asRow.rows[0]?.n),
+      assets_adopted: num(asRow.rows[0]?.ad), assets_with_metrics: num(asRow.rows[0]?.wm),
+    }
+    return {
+      ok: true,
+      as_of: iso(asRow.rows[0]?.mx),
+      funnel: [
+        { key: 'matrix', label: '卖点矩阵', count: totals.matrix_runs },
+        { key: 'audience', label: '人群报告', count: totals.audience_runs },
+        { key: 'scripts', label: '脚本', count: totals.scripts },
+        { key: 'assets', label: '素材', count: totals.assets },
+      ],
+      script_kinds: kinds.rows.map((r) => ({ key: r.k, label: SCRIPT_KIND_LABEL[r.k] || r.k, count: num(r.n), adopted: num(r.ad) })),
+      asset_types: types.rows.map((r) => ({ key: r.at, label: ASSET_TYPE_LABEL[r.at] || r.at, count: num(r.n), adopted: num(r.ad) })),
+      timeline: tl.rows.map((r) => ({ week: dateStr(r.wk), count: num(r.n) })),
+      totals,
+    }
+  } catch (e) {
+    return { ...empty, ok: false, error: (e as Error).message }
+  }
 }
 
 export async function dimTable(arg: {

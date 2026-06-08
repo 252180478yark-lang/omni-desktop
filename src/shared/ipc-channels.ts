@@ -58,6 +58,11 @@ export const IPC_ANALYTICS_EXPLAIN_ANOMALY = 'analytics:explainAnomaly'
 export const IPC_PLATFORM_LOGIN = 'platform:login'
 export const IPC_PLATFORM_AUTH_STATUS = 'platform:authStatus'
 
+// === 全量多模态 (2026-06-08) ===
+// 内联图/视频的"下载"按钮: renderer 把 url (omni-file:// / data: / http(s)) 传给 main,
+// main 弹原生保存对话框, 落盘. 三种 url 形态在 main 侧统一处理 (renderer 跨源拿不到 blob).
+export const IPC_MEDIA_DOWNLOAD = 'media:download'
+
 // === 桌面分析面 2.0 强可视化 BI (蓝图 §6, 2026-06-03) ===
 // MVP 之上纯加法. 取数走 pg 直查 (analytics-queries.ts) + KE REST (AI/问数/归因).
 // 全 fail-open: 查空显空态, KE 不可达返 ok:false 不崩.
@@ -72,3 +77,4 @@ export const IPC_ANALYTICS_ASSET_PERF = 'analytics:assetPerf'       // 投后表
 export const IPC_ANALYTICS_AI_ANALYSIS = 'analytics:aiAnalysis'     // AI 综合经营分析 (KE REST)
 export const IPC_ANALYTICS_NL_QUERY = 'analytics:nlQuery'           // 自然语言问数 (KE REST)
 export const IPC_ANALYTICS_DIM = 'analytics:dim'                    // 通用维表读取 (BI 2.0 14 张维表白名单)
+export const IPC_ANALYTICS_CONTENT_PRODUCTION = 'analytics:contentProduction'  // 内容效果/出片产能 (读 pipeline schema)

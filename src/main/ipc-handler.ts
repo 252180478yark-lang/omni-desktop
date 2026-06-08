@@ -1,5 +1,5 @@
 // src/main/ipc-handler.ts
-import { ipcMain, BrowserWindow, dialog } from 'electron'
+import { ipcMain, BrowserWindow, dialog, net } from 'electron'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import os from 'node:os'
@@ -53,8 +53,10 @@ import {
   IPC_ANALYTICS_AI_ANALYSIS,
   IPC_ANALYTICS_NL_QUERY,
   IPC_ANALYTICS_DIM,
+  IPC_ANALYTICS_CONTENT_PRODUCTION,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
+  IPC_MEDIA_DOWNLOAD,
 } from '@shared/ipc-channels'
 import type {
   IpcListSessionsArg, IpcCreateSessionArg, IpcGetSessionArg, IpcDeleteSessionArg,
@@ -73,12 +75,16 @@ import type {
   AnalyticsMetricSeriesResult, AnalyticsDrilldownDeepArg, AnalyticsDrilldownDeepResult,
   AnalyticsFunnelResult, AnalyticsRankArg, AnalyticsRankResult, AnalyticsFiveAResult,
   AnalyticsAssetPerfResult, AnalyticsAiAnalysisArg, AnalyticsAiAnalysisResult,
+  AnalyticsContentProductionResult,
   AnalyticsNlQueryArg, AnalyticsNlQueryResult, AnalyticsQueryArg, AiAnalysisSection,
   IpcPlatformLoginArg, PlatformLoginResult, PlatformAuthStatusResult,
+  IpcMediaDownloadArg, MediaDownloadResult,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
   RendererPushEvent, AppSettings, TabInfo,
 } from '@shared/types'
 import * as analytics from './analytics-queries'
+import { extractAttachmentsFromContent } from './extract-attachments'
+import { toRendererUrl, fileUrlToHostPath } from './file-protocol'
 import { logClientEvent } from './client-logger'
 import { getPgPool } from './pg-client'
 import { writeTempMcpConfig } from './mcp-config'
@@ -179,7 +185,19 @@ function broadcastEvent(event: RendererPushEvent): void {
  */
 export function streamRunnerToAll(runner: ClaudeRunner, sessionId: string): void {
   runner.on('chunk', (chunk: ClaudeStreamChunk) => {
-    const msgs = chunkToMessages(chunk)
+    // 单个 chunk 解析失败**绝不能**让整条流死掉——否则该 chunk 之后的思考/工具调用/
+    // 结果全都不再广播 → 客户端"思考过程完全不输出"(2026-06-09 实测踩坑)。
+    let msgs: ChatMessage[] = []
+    try {
+      msgs = chunkToMessages(chunk)
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error('[streamRunnerToAll] chunkToMessages failed (跳过该 chunk, 流继续):', (e as Error)?.message)
+      logClientEvent({
+        client: 'desktop', event_type: 'stream_chunk_parse_error', severity: 'error',
+        channel: 'stream', result: { error: (e as Error)?.message, chunk_type: (chunk as { type?: string })?.type },
+      })
+    }
     for (const m of msgs) {
       broadcastEvent({ kind: 'chunk', session_id: sessionId, message: m })
     }
@@ -258,7 +276,7 @@ function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
   const out: ChatMessage[] = []
   const sessionId = chunk.session_id || ''
   const createdAt = new Date().toISOString()
-  if (chunk.type === 'assistant' && chunk.message) {
+  if (chunk.type === 'assistant' && chunk.message && Array.isArray(chunk.message.content)) {
     for (const block of chunk.message.content) {
       if (block.type === 'text') {
         out.push({
@@ -292,7 +310,7 @@ function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
         })
       }
     }
-  } else if (chunk.type === 'user' && chunk.message) {
+  } else if (chunk.type === 'user' && chunk.message && Array.isArray(chunk.message.content)) {
     for (const block of chunk.message.content) {
       if (block.type === 'tool_result') {
         out.push({
@@ -301,6 +319,7 @@ function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
           role: 'tool_result',
           tool_use_id: block.tool_use_id,
           raw_result: block.content,
+          is_error: block.is_error === true,
           attachments: extractAttachmentsFromResult(block.content),
           created_at: createdAt,
         })
@@ -310,36 +329,93 @@ function chunkToMessages(chunk: ClaudeStreamChunk): ChatMessage[] {
   return out
 }
 
+// 全量多模态·输出侧 (2026-06-08): 抽附件统一走 extract-attachments.ts (单一实现,
+// 跟 history-reader 禁漂移), 再把 file:// / 裸路径 url 改写成 omni-file:// 让 renderer
+// 内联渲染 (webSecurity 跨源拦截绕过). data:/http(s) 不动.
 function extractAttachmentsFromResult(content: unknown): ChatAttachment[] {
-  if (typeof content !== 'string') return []
-  let parsed: unknown
-  try { parsed = JSON.parse(content) } catch { return [] }
-  if (typeof parsed !== 'object' || parsed === null) return []
-  const obj = parsed as Record<string, unknown>
-  const out: ChatAttachment[] = []
-  const handleUrls = (val: unknown, type: 'image' | 'video') => {
-    if (typeof val === 'string') out.push({ type, url: val })
-    else if (Array.isArray(val)) {
-      for (const v of val) {
-        if (typeof v === 'string') out.push({ type, url: v })
-        else if (typeof v === 'object' && v !== null && 'url' in v) {
-          const u = (v as { url: unknown }).url
-          if (typeof u === 'string') out.push({ type, url: u })
-        }
-      }
+  const atts = extractAttachmentsFromContent(content)
+  for (const a of atts) {
+    if (a.url) a.url = toRendererUrl(a.url)
+    if (a.thumbnail_url) a.thumbnail_url = toRendererUrl(a.thumbnail_url)
+  }
+  return atts
+}
+
+/**
+ * 全量多模态·输入侧: 把附件的宿主路径拼进 prompt 让 claude 用 Read 工具读.
+ *
+ * - 图片 → "图片①: <abs>" (claude Read 会可视化看到, 可喂 competitor_decompose
+ *   local_images / 当出片 refs)
+ * - 表格/文档/其他 → "表格①: <abs>" / "文件①: <abs>" (claude Read 成文本, 可喂
+ *   diagnose_audience_pack 等)
+ * - http(s)/data: url 的附件 → 直接把 url 给 claude (它能 WebFetch 或识别)
+ *
+ * 没附件时原样返回 prompt (纯文字聊天零改动 — 铁律: 纯加法保留现有行为).
+ */
+function buildPromptWithAttachments(prompt: string, attachments?: ChatAttachment[]): string {
+  if (!attachments || attachments.length === 0) return prompt
+  const imgLines: string[] = []
+  const fileLines: string[] = []
+  let imgN = 0
+  let fileN = 0
+  for (const a of attachments) {
+    const raw = a.url || a.href || ''
+    if (!raw) continue
+    const hostPath = fileUrlToHostPath(raw)
+    const ref = hostPath || raw  // 本地文件给绝对路径; 远程 url 原样给
+    const name = a.label ? `（${a.label}）` : ''
+    if (a.type === 'image') {
+      imgN += 1
+      imgLines.push(`- 图片${circled(imgN)}${name}: ${ref}`)
+    } else {
+      fileN += 1
+      // table/link/其他都归"文件" (claude Read 成文本; CSV/xlsx/txt/json/pdf 等)
+      const kind = a.type === 'table' ? '表格' : '文件'
+      fileLines.push(`- ${kind}${circled(fileN)}${name}: ${ref}`)
     }
   }
-  if ('image_url' in obj) handleUrls(obj.image_url, 'image')
-  if ('image_urls' in obj) handleUrls(obj.image_urls, 'image')
-  if ('video_url' in obj) handleUrls(obj.video_url, 'video')
-  if ('video_urls' in obj) handleUrls(obj.video_urls, 'video')
-  if ('markdown' in obj && typeof obj.markdown === 'string') {
-    out.push({ type: 'markdown', markdown: obj.markdown })
+  if (imgLines.length === 0 && fileLines.length === 0) return prompt
+  const parts = [prompt.trim(), '', '[本轮附件 — 请用 Read 工具查看后再回答]']
+  parts.push(...imgLines, ...fileLines)
+  return parts.join('\n')
+}
+
+const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩']
+function circled(n: number): string {
+  return n >= 1 && n <= CIRCLED.length ? CIRCLED[n - 1] : `(${n})`
+}
+
+/** media:download 取字节: omni-file:// 本地读 / data: 解码 / http(s) net.fetch. */
+async function resolveMediaBytes(url: string, suggestedName?: string): Promise<{ buf: Buffer; defaultName: string }> {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  // data:URI
+  if (url.startsWith('data:')) {
+    const comma = url.indexOf(',')
+    const meta = url.slice(5, comma) // e.g. image/png;base64
+    const isB64 = /;base64/i.test(meta)
+    const payload = url.slice(comma + 1)
+    const buf = isB64 ? Buffer.from(payload, 'base64') : Buffer.from(decodeURIComponent(payload), 'utf8')
+    const mimeExt = (meta.split(';')[0].split('/')[1] || 'bin').toLowerCase()
+    return { buf, defaultName: suggestedName || `omni-${ts}.${mimeExt}` }
   }
-  if ('script_md' in obj && typeof obj.script_md === 'string') {
-    out.push({ type: 'markdown', markdown: obj.script_md })
+  // 本地文件 (omni-file:// / file:// / 裸绝对路径)
+  const hostPath = fileUrlToHostPath(url)
+  if (hostPath) {
+    const buf = await fs.readFile(hostPath)
+    return { buf, defaultName: suggestedName || path.basename(hostPath) }
   }
-  return out
+  // http(s)
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    const resp = await net.fetch(url)
+    if (!resp.ok) throw new Error(`http_${resp.status}`)
+    const ab = await resp.arrayBuffer()
+    const buf = Buffer.from(ab)
+    const fromUrl = (() => {
+      try { return path.basename(new URL(url).pathname) || '' } catch { return '' }
+    })()
+    return { buf, defaultName: suggestedName || fromUrl || `omni-${ts}.bin` }
+  }
+  throw new Error('unsupported_url')
 }
 
 async function updateSessionStats(sessionId: string, chunk: ClaudeStreamChunk): Promise<void> {
@@ -491,7 +567,12 @@ export function registerIpcHandlers(): void {
         sess.claudeSessionId = row.claude_session_id
       }
     }
-    const runner = await mgr.spawn(arg.session_id, arg.prompt)
+    // 全量多模态·输入侧 (2026-06-08): 附件**不进 stdin** (stdin='ignore' 是故意的,
+    // 别动), 而是把每个附件的**宿主绝对路径**追加进 prompt 文本, 让 claude 用自己的
+    // Read 工具读 (claude 多模态: 图片 Read 可视化看到; CSV/文档 Read 成文本).
+    // 文件本就落在宿主 ~/.omni-desktop/uploads/<sid>/, claude-runner 宿主侧跑够得着.
+    const finalPrompt = buildPromptWithAttachments(arg.prompt, arg.attachments)
+    const runner = await mgr.spawn(arg.session_id, finalPrompt)
     streamRunnerToAll(runner, arg.session_id)
     return { ok: true }
   }))
@@ -527,9 +608,29 @@ export function registerIpcHandlers(): void {
     const uuid = crypto.randomUUID()
     const target = path.join(dir, `${uuid}${ext}`)
     await fs.writeFile(target, Buffer.from(arg.file.data))
-    const url = `file://${target.replace(/\\/g, '/')}`
+    // 全量多模态: 返 omni-file:// 形态 (renderer 能内联渲染上传图的预览缩略图);
+    // 这个 url 经 fileUrlToHostPath 仍能解回宿主路径 (send_prompt 注入给 claude Read).
+    const url = toRendererUrl(`file://${target.replace(/\\/g, '/')}`)
     return { url, filename: arg.file.name, size: arg.file.data.byteLength, mime: arg.file.type }
   }))
+
+  // media:download — 内联图/视频"下载"按钮.
+  //   omni-file:// 本地文件 → 读宿主路径; data: → 解 base64; http(s) → net.fetch.
+  //   弹原生保存对话框, 落盘. 用户取消返 { ok:true, canceled:true }.
+  ipcMain.handle(IPC_MEDIA_DOWNLOAD, wrapHandler(IPC_MEDIA_DOWNLOAD,
+    async (e, arg: IpcMediaDownloadArg): Promise<MediaDownloadResult> => {
+      try {
+        const { buf, defaultName } = await resolveMediaBytes(arg.url, arg.suggested_name)
+        const win = BrowserWindow.fromWebContents(e.sender)
+        const opts: Electron.SaveDialogOptions = { defaultPath: defaultName }
+        const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+        if (res.canceled || !res.filePath) return { ok: true, canceled: true }
+        await fs.writeFile(res.filePath, buf)
+        return { ok: true, path: res.filePath }
+      } catch (err) {
+        return { ok: false, error: (err as Error).message }
+      }
+    }))
 
   // settings:get / update
   ipcMain.handle(IPC_GET_SETTINGS, wrapHandler(IPC_GET_SETTINGS, async () => getSettings()))
@@ -1052,6 +1153,20 @@ export function registerIpcHandlers(): void {
         return await analytics.dimTable(arg)
       } catch (e) {
         return { ok: false, table: arg?.table || '', columns: [], rows: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:contentProduction — 内容效果/出片产能 (读 pipeline schema).
+  ipcMain.handle(IPC_ANALYTICS_CONTENT_PRODUCTION, wrapHandler(IPC_ANALYTICS_CONTENT_PRODUCTION,
+    async (): Promise<AnalyticsContentProductionResult> => {
+      try {
+        return await analytics.contentProduction()
+      } catch (e) {
+        return {
+          ok: false, as_of: null, funnel: [], script_kinds: [], asset_types: [], timeline: [],
+          totals: { matrix_runs: 0, audience_runs: 0, scripts: 0, assets: 0, assets_adopted: 0, assets_with_metrics: 0 },
+          error: (e as Error).message,
+        }
       }
     }))
 }

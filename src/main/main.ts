@@ -16,6 +16,11 @@ import { initBrowserViewManager } from './browser-view-manager'
 import { restoreTabs } from './tab-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { logClientEvent, attachFlushOnExit } from './client-logger'
+import { registerOmniFileSchemePrivilege, registerOmniFileProtocol } from './file-protocol'
+
+// 全量多模态·渲染 (2026-06-08): 自定义 scheme 注册成 privileged 必须在 app ready
+// 之前 (Electron 硬约束). handler 本体在 whenReady 里装.
+registerOmniFileSchemePrivilege()
 
 // === Bug 记忆库 phase A+ (2026-05-28): main process 全局错误捕获 ===
 // 装在 require 模块加载阶段, 比 app.whenReady 还早, 这样启动崩也能落库.
@@ -126,6 +131,9 @@ if (!gotLock) {
       // eslint-disable-next-line no-console
       console.warn('[claude] CLI not detected — agent 对话 spawn 会失败, 老板去 Settings 手填路径')
     }
+
+    // 全量多模态: 装 omni-file:// handler (白名单放行上传/产物目录给 renderer 内联渲染)
+    registerOmniFileProtocol()
 
     registerIpcHandlers()
     startRedisSubscriber()

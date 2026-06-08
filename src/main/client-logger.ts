@@ -28,6 +28,7 @@ export type ClientEventType =
   | 'electron_error'
   | 'electron_crash'
   | 'startup'
+  | 'stream_chunk_parse_error'  // 2026-06-09 流式 chunk 解析失败(已跳过保护)——远程可查哪个 chunk 崩
 
 export type ClientEventSeverity = 'debug' | 'info' | 'warn' | 'error' | 'critical'
 

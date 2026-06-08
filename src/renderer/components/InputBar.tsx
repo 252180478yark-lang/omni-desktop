@@ -25,6 +25,20 @@ interface UploadedFile {
 }
 
 /**
+ * 全量多模态: 上传文件 → ChatAttachment.type 映射.
+ * image/video 单独成型; 表格类 (csv/xlsx/tsv) 归 'table' (UI 文件名 chip + main
+ * 注入路径让 claude Read 成文本); 其余 (pdf/md/txt/json/audio…) 归 'link'.
+ */
+function attachmentTypeForMime(mime: string, filename: string): ChatAttachment['type'] {
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('video/')) return 'video'
+  const ext = (filename.split('.').pop() || '').toLowerCase()
+  if (['csv', 'xlsx', 'xls', 'tsv'].includes(ext)) return 'table'
+  if (mime === 'text/csv' || mime.includes('spreadsheet')) return 'table'
+  return 'link'
+}
+
+/**
  * 切片 6: InputBar + 4 状态独立 UI
  *
  * 状态条 (StatusHint) 上方一条细 hint:
@@ -43,6 +57,7 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
   const [input, setInput] = useState('')
   const [files, setFiles] = useState<UploadedFile[]>([])
   const [uploading, setUploading] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -52,13 +67,11 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
   const handleSend = () => {
     if (isBusy) return
     if (!input.trim() && files.length === 0) return
-    let prompt = input.trim()
-    if (files.length > 0) {
-      const fileList = files.map((f) => `- ${f.filename}: ${f.url}`).join('\n')
-      prompt = `${prompt}\n\n附件：\n${fileList}`
-    }
+    // 注意: 附件路径不在这里拼进 prompt 文本了 — main 端 (ipc-handler.buildPromptWithAttachments)
+    // 统一把宿主绝对路径注入, 让 claude 用 Read 工具读. 这里只把附件 meta 透传给 main.
+    const prompt = input.trim()
     const attachments: ChatAttachment[] = files.map((f) => ({
-      type: f.mime.startsWith('image/') ? 'image' : f.mime.startsWith('video/') ? 'video' : 'link',
+      type: attachmentTypeForMime(f.mime, f.filename),
       url: f.url,
       label: f.filename,
     }))
@@ -68,13 +81,13 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
   }
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const list = e.target.files
-    if (!list || list.length === 0) return
-    if (!sessionId) return  // welcome 屏没 session, 上传按钮已禁; 守一层
+  /** 真正上传一组 File → 落宿主 → 入 files state. 选择/拖拽/粘贴三入口共用. */
+  const uploadFiles = async (list: File[]) => {
+    if (list.length === 0) return
+    if (!sessionId) return  // welcome 屏没 session, 守一层
     setUploading(true)
     try {
-      for (const f of Array.from(list)) {
+      for (const f of list) {
         const buf = await f.arrayBuffer()
         const r = await window.api.uploadFile({
           session_id: sessionId,
@@ -84,7 +97,39 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
       }
     } finally {
       setUploading(false)
-      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const list = e.target.files
+    if (!list || list.length === 0) return
+    await uploadFiles(Array.from(list))
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  // 拖拽上传: 拖文件进输入框区域松手即上传 (拆竞品图/详情页高频)
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault()
+    setDragOver(false)
+    if (!sessionId) return
+    const dropped = Array.from(e.dataTransfer?.files || [])
+    if (dropped.length > 0) await uploadFiles(dropped)
+  }
+
+  // 粘贴上传: Ctrl+V 截图 (老板拆详情页/竞品图刚需) — 从 clipboard items 抽文件
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    if (!sessionId) return
+    const items = Array.from(e.clipboardData?.items || [])
+    const pasted: File[] = []
+    for (const it of items) {
+      if (it.kind === 'file') {
+        const f = it.getAsFile()
+        if (f) pasted.push(f)
+      }
+    }
+    if (pasted.length > 0) {
+      e.preventDefault()  // 有文件才拦截默认 (纯文本粘贴照常)
+      await uploadFiles(pasted)
     }
   }
 
@@ -124,13 +169,20 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
           </div>
         )}
 
-        <div className={cn(
-          'flex items-end gap-2 px-3 py-2 rounded-claude-lg',
-          'bg-claude-card dark:bg-claude-cardDark',
-          'border border-claude-border dark:border-claude-borderDark',
-          'shadow-lg shadow-claude-border/30 dark:shadow-black/30',
-          'focus-within:border-claude-accent dark:focus-within:border-claude-accentDark transition-colors',
-        )}>
+        <div
+          onDrop={handleDrop}
+          onDragOver={(e) => { e.preventDefault(); if (sessionId) setDragOver(true) }}
+          onDragLeave={() => setDragOver(false)}
+          onPaste={handlePaste}
+          className={cn(
+            'flex items-end gap-2 px-3 py-2 rounded-claude-lg',
+            'bg-claude-card dark:bg-claude-cardDark',
+            'border transition-colors',
+            'shadow-lg shadow-claude-border/30 dark:shadow-black/30',
+            dragOver
+              ? 'border-claude-accent dark:border-claude-accentDark border-dashed bg-claude-accentBg/40 dark:bg-claude-accentBgDark/40'
+              : 'border-claude-border dark:border-claude-borderDark focus-within:border-claude-accent dark:focus-within:border-claude-accentDark',
+          )}>
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading || !sessionId}
@@ -148,7 +200,7 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,video/*,.pdf,.md,.txt,.json"
+            accept="image/*,video/*,audio/*,.pdf,.md,.txt,.json,.csv,.xlsx,.xls,.tsv"
             onChange={handleFileUpload}
             className="hidden"
           />

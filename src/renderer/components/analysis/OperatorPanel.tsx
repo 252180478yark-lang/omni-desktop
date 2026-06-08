@@ -8,13 +8,28 @@ import { useState } from 'react'
 import { FiveAChart } from './FiveAChart'
 import { RankChart } from './RankChart'
 import { TrendChart } from './TrendChart'
+import { KpiGrid } from './KpiGrid'
 import { AssetPerfTable } from './AssetPerfTable'
 import { DeepDrilldown } from './DeepDrilldown'
 import { AiAnalysisPanel } from './AiAnalysisPanel'
 import { DataPanoramaPanel } from './DataPanoramaPanel'
+import { PriceBandChart } from './PriceBandChart'
+import { CrowdBig8Chart } from './CrowdBig8Chart'
+import { FlowSankeyChart } from './FlowSankeyChart'
 import { cn } from '@/lib/cn'
 
 type SubTab = 'panorama' | 'crowd' | 'product' | 'price' | 'change'
+
+// 操盘手投放·转化诊断 KPI 条 — 蓝图 §操盘手面 ①漏斗诊断 ⑤投放ROI
+const OP_DIAG_KPIS = [
+  'marketing_gmv', 'ad_cost_ratio', 'ad_costed_amt',
+  'show_click_rate', 'click_pay_rate', 'new_usr_pay_amt_ratio',
+]
+// 搜索表现 + 货品头部诊断 (落库已有标量, surface 成卡)
+const OP_SEARCH_GOODS_KPIS = [
+  'search_core_pay_amt', 'search_click_ratio', 'top_sku_gmv_paid',
+  'top_sku_gmv_net', 'category_top_band_gmv_ratio', 'income_amt',
+]
 
 export function OperatorPanel() {
   const [sub, setSub] = useState<SubTab>('panorama')
@@ -24,11 +39,18 @@ export function OperatorPanel() {
       <AiAnalysisPanel face="operator" />
       <SubTabs value={sub} onChange={setSub} />
 
-      {sub === 'panorama' && <DataPanoramaPanel />}
+      {sub === 'panorama' && (
+        <>
+          <OpKpiSection title="投放 · 转化诊断" metrics={OP_DIAG_KPIS} />
+          <OpKpiSection title="搜索 · 货品诊断" metrics={OP_SEARCH_GOODS_KPIS} />
+          <DataPanoramaPanel />
+        </>
+      )}
 
       {sub === 'crowd' && (
         <>
           <FiveAChart />
+          <CrowdBig8Chart />
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <TrendChart metric="asset_5a_a3" title="A3 问询人群趋势" />
             <TrendChart metric="search_sov" title="搜索声量份额" />
@@ -45,19 +67,17 @@ export function OperatorPanel() {
 
       {sub === 'price' && (
         <>
+          <PriceBandChart />
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <TrendChart metric="customer_price" title="客单价趋势" />
             <TrendChart metric="gmv_share_best_selling" title="爆款 GMV 占比" />
-          </div>
-          <div className="rounded-claude-md border border-dashed border-claude-borderSoft dark:border-claude-borderSoftDark p-4 text-[11px] text-claude-textWeak dark:text-claude-textWeakDark">
-            价格带分布需价格维度数据 (单 SKU 售价分层)；当前先用客单价 + 货品结构占比近似。
-            等价格抓取上线后这里换成价格带直方图。
           </div>
         </>
       )}
 
       {sub === 'change' && (
         <>
+          <FlowSankeyChart />
           <AssetPerfTable />
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
             <TrendChart metric="marketing_gmv" title="营销 GMV 趋势" />
@@ -65,6 +85,18 @@ export function OperatorPanel() {
           </div>
         </>
       )}
+    </div>
+  )
+}
+
+// 一条带标题的操盘手 KPI 组 (投放/搜索货品诊断)
+function OpKpiSection({ title, metrics }: { title: string; metrics: string[] }) {
+  return (
+    <div className="space-y-2">
+      <div className="pl-1 text-xs font-semibold uppercase tracking-wide text-claude-textSoft dark:text-claude-textSoftDark">
+        {title}
+      </div>
+      <KpiGrid metrics={metrics} />
     </div>
   )
 }

@@ -749,6 +749,7 @@ export interface AnalyticsNlQueryResult {
 export interface AnalyticsDimArg {
   table: string                              // 维表名 (白名单内)
   latestOnly?: boolean                       // 只取最新一天 (按各表日期列)
+  range?: AnalyticsRange                     // 给定则取"截至所选时段末的最新一日"快照(榜单随时间窗动,不随窗口聚合)
   limit?: number                             // 默认 100, 上限 500
   where?: Record<string, string | number>   // 等值过滤 (列名白名单校验)
 }

@@ -12,6 +12,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { useAnalyticsControls } from '@/hooks/useAnalyticsControls'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -44,20 +45,22 @@ export function DimBarChart({
   table, title, hint, where, labelKey, valueKey, valueKind = 'int',
   asOfKey = 'date', subKey, subLabel, subKind = 'int', topN = 12, color,
 }: DimBarChartProps) {
+  const { range } = useAnalyticsControls()
   const [res, setRes] = useState<AnalyticsDimResult | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let alive = true
     setLoading(true)
+    // 跟全局时间窗联动：取"截至所选时段末的最新一日"快照（不再硬编今天，消除"选30天仍显今天"的口径误导）。
     window.api.analytics
-      .dim({ table, latestOnly: true, limit: 200, where })
+      .dim({ table, range, limit: 200, where })
       .then((r) => { if (alive) setRes(r) })
       .catch(() => { if (alive) setRes(null) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [table, JSON.stringify(where)])
+  }, [table, JSON.stringify(where), JSON.stringify(range)])
 
   const rows = res?.rows || []
   const asOf = (rows[0]?.[asOfKey] as string) || null
@@ -101,7 +104,7 @@ export function DimBarChart({
   )
 
   return (
-    <ChartCard title={title} subtitle={hint} asOf={asOf} detail={data.length > 0 ? detail : undefined} detailLabel="看明细表">
+    <ChartCard title={title} subtitle={hint ? hint + ' · 截至所选时段最新一日' : '截至所选时段最新一日榜单'} asOf={asOf} detail={data.length > 0 ? detail : undefined} detailLabel="看明细表">
       {loading && !res ? (
         <div className="h-56 flex items-center justify-center text-xs text-claude-textWeak dark:text-claude-textWeakDark">加载中...</div>
       ) : data.length === 0 ? (

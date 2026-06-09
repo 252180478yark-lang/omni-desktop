@@ -1051,7 +1051,7 @@ export async function contentProduction(): Promise<import('@shared/types').Analy
 }
 
 export async function dimTable(arg: {
-  table: string; latestOnly?: boolean; limit?: number; where?: Record<string, string | number>
+  table: string; latestOnly?: boolean; range?: AnalyticsRange; limit?: number; where?: Record<string, string | number>
 }): Promise<{ ok: boolean; table: string; columns: string[]; rows: Record<string, unknown>[]; error?: string }> {
   const cfg = DIM_WHITELIST[arg.table]
   if (!cfg) return { ok: false, table: arg.table, columns: [], rows: [], error: 'table_not_whitelisted' }
@@ -1059,7 +1059,13 @@ export async function dimTable(arg: {
   const limit = arg.limit && arg.limit > 0 ? Math.min(arg.limit, 500) : 100
   const params: unknown[] = []
   const wh: string[] = []
-  if (arg.latestOnly && cfg.dateCol) {
+  if (arg.range && cfg.dateCol) {
+    // 榜单随全局时间窗动：取"截至所选时段末的最新一日"快照（<= end 比 BETWEEN 稳，窄/旧窗口不会空）。
+    // 维表是日快照、按窗口聚合需逐表特定语义，这里只让快照随窗口末动 + 前端标注，不伪装成窗口聚合。
+    const { end } = resolveRange(arg.range)
+    params.push(end)
+    wh.push(`${cfg.dateCol} = (SELECT MAX(${cfg.dateCol}) FROM ${arg.table} WHERE ${cfg.dateCol} <= $${params.length})`)
+  } else if (arg.latestOnly && cfg.dateCol) {
     wh.push(`${cfg.dateCol} = (SELECT MAX(${cfg.dateCol}) FROM ${arg.table})`)
   }
   if (arg.where) {

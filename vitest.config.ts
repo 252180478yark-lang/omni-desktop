@@ -10,5 +10,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    // e2e 走 playwright (npm run test:e2e), 别让 vitest 收它否则 test() 报错
+    exclude: ['tests/e2e/**', 'node_modules/**', 'dist/**', 'dist-main/**'],
   },
 })

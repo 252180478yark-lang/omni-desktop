@@ -46,12 +46,52 @@ function pushUrlLike(out: ChatAttachment[], val: unknown, type: 'image' | 'video
   }
 }
 
+// 结构化数据 → 表格附件 (2026-06-09 全量多模态·数据侧): 数据/分析工具早就返回结构化
+// 数组 (series/items/skus/cost_items/...), 但以前只抽图/视频/markdown, 这些数组只能靠
+// 大段 markdown 文本看. 这里按**白名单展示字段**把"对象数组"抽成 table 附件 (data 直接
+// 喂 JsonAttachment 自动表格化), 后端零改动, 降低老板阅读成本.
+// 白名单刻意**不含** images/segments/results/by_model (那些是媒体数组, 上面已抽成图/视频).
+const TABLE_FIELDS: Record<string, string> = {
+  series: '指标序列',
+  recent_series: '近期序列',
+  skus: 'SKU 列表',
+  bugs: 'Bug 列表',
+  proposals: '改进提议',
+  cost_items: '成本明细',
+  assets: '素材榜单',
+  products: '竞品列表',
+  items: '清单',
+  records: '记录',
+  rows: '数据',
+}
+
+/** 是不是"对象数组"(每项都是纯对象, 非 null/数组) → 能表格化 */
+function isPlainObjectArray(v: unknown): v is Record<string, unknown>[] {
+  return (
+    Array.isArray(v) &&
+    v.length > 0 &&
+    v.every((e) => typeof e === 'object' && e !== null && !Array.isArray(e))
+  )
+}
+
+/** 从一层 record 按白名单抽展示用 table 附件 (seen 防同一数组被顶层+result 重复抽) */
+function extractTables(rec: Record<string, unknown>, out: ChatAttachment[], seen: Set<unknown>): void {
+  for (const [field, label] of Object.entries(TABLE_FIELDS)) {
+    const v = rec[field]
+    if (isPlainObjectArray(v) && !seen.has(v)) {
+      seen.add(v)
+      out.push({ type: 'table', data: v, label })
+    }
+  }
+}
+
 /**
  * 从一个 tool 返回对象 (已 JSON.parse) 里抽附件. 会同时看顶层和 result.* 两层
  * (omni 工具习惯把真产物放 result 里, 顶层只放 ok/trace).
  */
 function extractFromObject(obj: Record<string, unknown>): ChatAttachment[] {
   const out: ChatAttachment[] = []
+  const seenArrays = new Set<unknown>()
 
   // --- 顶层旧契约 (兼容保留) + realman 顶层 video_url / avatar_image_url ---
   if ('image_url' in obj) pushUrlLike(out, obj.image_url, 'image')
@@ -128,16 +168,38 @@ function extractFromObject(obj: Record<string, unknown>): ChatAttachment[] {
       }
     }
 
+    // competitor_search: result.items[].main_image_url → 商品主图 (榜单可视化, 不止看文字)
+    if (Array.isArray(r.items)) {
+      for (const it of r.items) {
+        if (typeof it === 'object' && it !== null) {
+          const o = it as Record<string, unknown>
+          if (typeof o.main_image_url === 'string' && o.main_image_url.trim()) {
+            const label = typeof o.title === 'string' ? o.title.slice(0, 40) : undefined
+            pushUrlLike(out, o.main_image_url, 'image', label)
+          }
+        }
+      }
+    }
+
     // result 自身顶层也兜一层 (brief_md 等)
     if (typeof r.markdown === 'string') out.push({ type: 'markdown', markdown: r.markdown })
     if (typeof r.brief_md === 'string') out.push({ type: 'markdown', markdown: r.brief_md })
     if (typeof r.video_url === 'string') pushUrlLike(out, r.video_url, 'video')
+
+    // 结构化数组 → table 附件 (result.* 层)
+    extractTables(r, out, seenArrays)
   }
 
-  // 去重 (同 url 多源命中, 比如顶层 + result 都抓到)
+  // 结构化数组 → table 附件 (顶层层, 如 explain_anomaly 的 recent_series 挂顶层)
+  extractTables(obj, out, seenArrays)
+
+  // 去重 (同 url 多源命中, 比如顶层 + result 都抓到; table/json 无 url, 用 label+长度区分)
   const seen = new Set<string>()
   return out.filter((a) => {
-    const key = `${a.type}:${a.url || a.markdown || ''}`
+    const key =
+      a.type === 'table' || a.type === 'json'
+        ? `${a.type}:${a.label || ''}:${Array.isArray(a.data) ? a.data.length : 'o'}`
+        : `${a.type}:${a.url || a.markdown || ''}`
     if (seen.has(key)) return false
     seen.add(key)
     return true

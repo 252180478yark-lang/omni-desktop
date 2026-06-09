@@ -1,6 +1,6 @@
 {
   "name": "omni-desktop",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "description": "omni agent chat desktop app (Electron + Gemini-style UI)",
   "main": "dist-main/main/main.js",
   "type": "module",

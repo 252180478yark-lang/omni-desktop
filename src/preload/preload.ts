@@ -11,6 +11,7 @@ import {
   IPC_CANCEL,
   IPC_DECIDE_GATE,
   IPC_UPLOAD_FILE,
+  IPC_TRANSCRIBE_AUDIO,
   IPC_GET_SETTINGS,
   IPC_UPDATE_SETTINGS,
   IPC_DETECT_CLAUDE,
@@ -57,7 +58,7 @@ import {
 import type {
   SessionState, ChatMessage, RendererPushEvent,
   IpcCreateSessionArg, IpcUpdateSessionArg, IpcSendPromptArg,
-  IpcDecideGateArg, IpcUploadFileArg, AppSettings,
+  IpcDecideGateArg, IpcUploadFileArg, IpcTranscribeAudioArg, TranscribeResponse, AppSettings,
   TabInfo, IpcTabListResult,
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
@@ -93,6 +94,9 @@ const api = {
   decideGate: (arg: IpcDecideGateArg): Promise<{ ok: boolean }> => ipcRenderer.invoke(IPC_DECIDE_GATE, arg),
   uploadFile: (arg: IpcUploadFileArg): Promise<{ url: string; filename: string; size: number; mime: string }> =>
     ipcRenderer.invoke(IPC_UPLOAD_FILE, arg),
+  // 本地语音转文字: 录音 ArrayBuffer → main → KE faster-whisper → 文字
+  transcribeAudio: (arg: IpcTranscribeAudioArg): Promise<TranscribeResponse> =>
+    ipcRenderer.invoke(IPC_TRANSCRIBE_AUDIO, arg),
   // 全量多模态: 内联图/视频"下载"按钮 → main 弹保存框落盘
   downloadMedia: (arg: IpcMediaDownloadArg): Promise<MediaDownloadResult> =>
     ipcRenderer.invoke(IPC_MEDIA_DOWNLOAD, arg),

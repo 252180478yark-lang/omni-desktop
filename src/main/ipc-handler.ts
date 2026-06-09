@@ -15,6 +15,7 @@ import {
   IPC_CANCEL,
   IPC_DECIDE_GATE,
   IPC_UPLOAD_FILE,
+  IPC_TRANSCRIBE_AUDIO,
   IPC_GET_SETTINGS,
   IPC_UPDATE_SETTINGS,
   IPC_DETECT_CLAUDE,
@@ -63,7 +64,7 @@ import type {
   IpcUpdateSessionArg, IpcOpenSessionArg, IpcSendPromptArg, IpcCancelArg,
   IpcDecideGateArg, IpcUploadFileArg,
   IpcTabCreateArg, IpcTabCloseArg, IpcTabSwitchArg, IpcTabSetPathArg, IpcTabSetBoundsArg,
-  IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
+  IpcRateMessageArg, IpcRateToolCallArg, RateResponse, IpcTranscribeAudioArg, TranscribeResponse,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
@@ -796,6 +797,25 @@ export function registerIpcHandlers(): void {
       return { ok: true, ...(data as Record<string, unknown>) }
     } catch (e) {
       return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  // chat:transcribe_audio — 本地语音转文字（桌面录音 webm → KE faster-whisper → 文字填输入框）
+  // KE 不可达/转写失败返 {ok:false}，renderer 提示老板手打，不崩。转写慢(medium CPU 数秒)，不设超时。
+  ipcMain.handle(IPC_TRANSCRIBE_AUDIO, wrapHandler(IPC_TRANSCRIBE_AUDIO, async (_e, arg: IpcTranscribeAudioArg): Promise<TranscribeResponse> => {
+    const base = getSettings().omniKeUrl
+    try {
+      const fd = new FormData()
+      const ext = (arg.mime || '').includes('wav') ? 'wav' : 'webm'
+      fd.append('audio', new Blob([arg.audio], { type: arg.mime || 'audio/webm' }), `rec.${ext}`)
+      const resp = await fetch(`${base}/api/v1/transcribe`, { method: 'POST', body: fd })
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; text?: string; error?: string }
+      if (!resp.ok || !data.ok) {
+        return { ok: false, error: data.error || `http_${resp.status}` }
+      }
+      return { ok: true, text: data.text || '' }
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable' }
     }
   }))
 

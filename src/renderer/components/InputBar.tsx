@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react'
-import { Send, Paperclip, X, Square, Loader2, Pause, Check } from 'lucide-react'
+import { Send, Paperclip, X, Square, Loader2, Pause, Check, Mic } from 'lucide-react'
 import type { ChatAttachment } from '@shared/types'
 import type { AgentStatus, ActiveToolHint } from '@/hooks/useAgentChat'
 import { cn } from '@/lib/cn'
@@ -60,6 +60,11 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // 语音输入: 录音(MediaRecorder) → KE 本地 faster-whisper 转写 → append 到输入框
+  const [recording, setRecording] = useState(false)
+  const [transcribing, setTranscribing] = useState(false)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
 
   // 切片 6: isBusy 由 status 推 (running 跟 status 应该同步, 用 status 更精细)
   const isBusy = status === 'thinking' || status === 'tool_running' || status === 'waiting_gate' || running
@@ -139,6 +144,47 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
     el.style.height = Math.min(el.scrollHeight, 160) + 'px'
   }
 
+  // 语音输入: 点麦克风开始录, 再点停止 → 本地转写 → append 到输入框
+  const startRecording = async () => {
+    if (recording || transcribing) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const useWebm = typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
+      const rec = new MediaRecorder(stream, useWebm ? { mimeType: 'audio/webm' } : undefined)
+      audioChunksRef.current = []
+      rec.ondataavailable = (e) => { if (e.data.size > 0) audioChunksRef.current.push(e.data) }
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(audioChunksRef.current, { type: rec.mimeType || 'audio/webm' })
+        if (blob.size === 0) return
+        setTranscribing(true)
+        try {
+          const buf = await blob.arrayBuffer()
+          const r = await window.api.transcribeAudio({ audio: buf, mime: blob.type })
+          if (r.ok && r.text) {
+            setInput((prev) => (prev.trim() ? prev.trim() + ' ' : '') + r.text)
+          } else {
+            alert(`语音转写失败：${r.error || '未知'}（KE 没起 / 模型没装好？先手打）`)
+          }
+        } finally {
+          setTranscribing(false)
+        }
+      }
+      rec.start()
+      mediaRecorderRef.current = rec
+      setRecording(true)
+    } catch (e) {
+      alert('麦克风打不开：' + (e as Error).message + '（检查系统/应用麦克风权限）')
+    }
+  }
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && recording) {
+      mediaRecorderRef.current.stop()
+      setRecording(false)
+    }
+  }
+  const toggleRecording = () => { void (recording ? stopRecording() : startRecording()) }
+
   const canSendPress = !isBusy && (input.trim().length > 0 || files.length > 0)
 
   return (
@@ -204,6 +250,25 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
             onChange={handleFileUpload}
             className="hidden"
           />
+          <button
+            onClick={toggleRecording}
+            disabled={transcribing || isBusy}
+            className={cn(
+              'shrink-0 w-9 h-9 rounded-claude-sm flex items-center justify-center transition-colors',
+              recording
+                ? 'bg-claude-error text-white animate-claude-pulse'
+                : transcribing
+                  ? 'text-claude-textWeak cursor-wait'
+                  : 'text-claude-textSoft dark:text-claude-textSoftDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark',
+            )}
+            title={recording ? '录音中·点停止并转文字' : transcribing ? '本地转写中…' : '语音输入（本地转文字）'}
+          >
+            {transcribing
+              ? <Loader2 className="w-4 h-4 animate-spinner-rotate" />
+              : recording
+                ? <Square className="w-3.5 h-3.5" />
+                : <Mic className="w-4 h-4" />}
+          </button>
           <textarea
             ref={textareaRef}
             value={input}

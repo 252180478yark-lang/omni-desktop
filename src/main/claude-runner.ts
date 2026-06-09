@@ -89,8 +89,11 @@ const ROUTING_DIRECTIVE = [
 ].join('\n')
 
 export function buildSpawnArgs(opts: SpawnOptions): string[] {
+  // prompt 不走 argv：命令行有长度上限（Windows cmd.exe ~8191）+ shell 不转义，
+  // 长输入 / 带空格 / 含 & | < > % " 换行 等会被截断或破坏命令。改由 startClaudeRunner
+  // 写进 stdin —— claude -p 默认 --input-format text 从 stdin 读 prompt，无长度上限、无转义问题。
   const args = [
-    '-p', opts.prompt,
+    '-p',
     '--output-format', 'stream-json',
     '--verbose',
     '--mcp-config', opts.mcpConfigPath,
@@ -190,14 +193,24 @@ export function startClaudeRunner(opts: SpawnOptions): ClaudeRunner {
   const proc = spawn(claudeCmd, args, {
     cwd: opts.cwd || process.cwd(),
     env: spawnEnv,
-    // stdin 用 'ignore' 不给 pipe — claude.exe 用 -p argv 传 prompt 不需要 stdin;
-    // 之前 'pipe' 模式 Electron main process spawn 时 claude 看 stdin 不是 TTY 又没数据
-    // 立刻退出 (task_done duration_ms=0 没 chunk), 改成 'ignore' 让 claude 不 try read stdin
-    stdio: ['ignore', 'pipe', 'pipe'],
+    // prompt 走 stdin（不再塞 argv）：claude -p 默认从 stdin 读 prompt（--input-format text），
+    // 无命令行长度上限、无 shell 转义问题（修「长/带空格/特殊字符的输入被截断或破坏」）。
+    // spawn 后立即写入 prompt 再 end —— 之前改 'ignore' 是因为 'pipe' 却从不写入 → claude 见空
+    // stdin 又非 TTY 立刻退出；现在写满即读，问题消除。
+    stdio: ['pipe', 'pipe', 'pipe'],
     shell: isWindows,
   })
 
   ;(emitter as unknown as { proc: ChildProcess }).proc = proc
+
+  // 把完整 prompt 写进 stdin 后关闭（必须写，否则空 stdin 会让 claude 退出）。UTF-8 直写、长度无上限。
+  try {
+    proc.stdin?.write(opts.prompt, 'utf8')
+    proc.stdin?.end()
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn('[claude-runner] write prompt to stdin failed:', (e as Error).message)
+  }
 
   // Bug 记忆库 phase A+: spawn 成功落一条 spawn_started
   logClientEvent({

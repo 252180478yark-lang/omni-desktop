@@ -127,6 +127,8 @@ export interface IpcSendPromptArg { session_id: string; prompt: string; attachme
 export interface IpcCancelArg { session_id: string }
 export interface IpcDecideGateArg { short_id: string; decision: 'approved' | 'rejected'; note?: string }
 export interface IpcUploadFileArg { session_id: string; file: { name: string; type: string; data: ArrayBuffer } }
+export interface IpcTranscribeAudioArg { audio: ArrayBuffer; mime: string }
+export interface TranscribeResponse { ok: boolean; text?: string; error?: string }
 
 // === 全量多模态 (2026-06-08): 内联媒体下载 ===
 // url 三态 (omni-file:// 本地 / data: base64 / http(s) 远程) 统一交 main 弹保存框落盘.

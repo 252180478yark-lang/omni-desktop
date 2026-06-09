@@ -1,5 +1,5 @@
 // src/main/main.ts
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, session } from 'electron'
 import { createMainWindow, setQuitting } from './window'
 import { registerIpcHandlers } from './ipc-handler'
 import { startRedisSubscriber, stopRedisSubscriber } from './redis-subscriber'
@@ -89,6 +89,19 @@ if (!gotLock) {
         packaged: app.isPackaged,
       },
     })
+
+    // 麦克风授权: 语音输入(getUserMedia)需要 — Electron 默认拒 media 权限, 显式放行麦克风。
+    // 老板自己的本地 app, 只放行 media/audioCapture(麦克风), 不放行摄像头外其他敏感权限。
+    try {
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        callback(permission === 'media')  // 'media' 含麦克风(getUserMedia audio)
+      })
+      session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
+        permission === 'media')
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.warn('[main] set mic permission handler failed:', (e as Error).message)
+    }
 
     // === Settings migration: 旧版 0.1.0/0.1.1/0.1.2 默认 omniPgUrl 用错密码 'omni_pass' ===
     // 跟主仓库 .env 真实密码 'changeme_in_production' 不一致, pg-client 连不上 PG;

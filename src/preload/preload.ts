@@ -58,6 +58,7 @@ import {
   IPC_ANALYTICS_ECON_LOGISTICS_QUOTE,
   IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES,
   IPC_ANALYTICS_ECON_PROFIT_RANK,
+  IPC_ANALYTICS_INGEST_NOW,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
   IPC_MEDIA_DOWNLOAD,
@@ -87,7 +88,7 @@ import type {
   AnalyticsRange,
   EconOverviewResult, EconBarcodesResult, EconChannelCompareArg, EconChannelCompareResult,
   EconCompositionArg, EconCompositionResult, EconLogisticsQuoteArg, EconLogisticsQuoteResult,
-  EconLogisticsProvincesResult, EconProfitRankResult,
+  EconLogisticsProvincesResult, EconProfitRankResult, AnalyticsIngestNowResult,
   PlatformLoginResult, PlatformAuthStatusResult,
   IpcMediaDownloadArg, MediaDownloadResult,
 } from '@shared/types'
@@ -210,6 +211,8 @@ const api = {
       ipcRenderer.invoke(IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES),
     econProfitRank: (arg: { range: AnalyticsRange }): Promise<EconProfitRankResult> =>
       ipcRenderer.invoke(IPC_ANALYTICS_ECON_PROFIT_RANK, arg),
+    ingestNow: (): Promise<AnalyticsIngestNowResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_INGEST_NOW),
   },
   // === 平台登录 (2026-06-03) ===
   platformLogin: (platform: string): Promise<PlatformLoginResult> =>

@@ -62,6 +62,7 @@ import {
   IPC_ANALYTICS_ECON_LOGISTICS_QUOTE,
   IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES,
   IPC_ANALYTICS_ECON_PROFIT_RANK,
+  IPC_ANALYTICS_INGEST_NOW,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
   IPC_MEDIA_DOWNLOAD,
@@ -87,7 +88,7 @@ import type {
   AnalyticsNlQueryArg, AnalyticsNlQueryResult, AnalyticsQueryArg, AnalyticsDimArg, AiAnalysisSection,
   EconOverviewResult, EconBarcodesResult, EconChannelCompareArg, EconChannelCompareResult,
   EconCompositionArg, EconCompositionResult, EconLogisticsQuoteArg, EconLogisticsQuoteResult,
-  EconLogisticsProvincesResult, EconProfitRankResult, AnalyticsRange,
+  EconLogisticsProvincesResult, EconProfitRankResult, AnalyticsIngestNowResult, AnalyticsRange,
   IpcPlatformLoginArg, PlatformLoginResult, PlatformAuthStatusResult,
   IpcMediaDownloadArg, MediaDownloadResult,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
@@ -1280,6 +1281,35 @@ export function registerIpcHandlers(): void {
           ok: false, rows: [],
           estimate_note: '估算 = SKU 支付GMV × 单件毛利率（员工口径成本），未扣广告费/退款，仅供排序参考',
           as_of: null, error: (e as Error).message,
+        }
+      }
+    }))
+
+  // analytics:ingestNow — 重爬数据: 触发 scout 实时取数→落库 (10 端点+抽取器, 约1-3分钟).
+  // 与每日 09:00 cron 同一条链路 (POST /api/v1/scout/metrics/ingest), 跑完面板 bumpRefresh.
+  ipcMain.handle(IPC_ANALYTICS_INGEST_NOW, wrapHandler(IPC_ANALYTICS_INGEST_NOW,
+    async (): Promise<AnalyticsIngestNowResult> => {
+      try {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 300_000)
+        try {
+          const resp = await fetch('http://localhost:8009/api/v1/scout/metrics/ingest', {
+            method: 'POST', signal: ctrl.signal,
+          })
+          if (!resp.ok) {
+            return { ok: false, error: 'scout_error', detail: `HTTP ${resp.status}` }
+          }
+          const data = await resp.json() as AnalyticsIngestNowResult
+          return data
+        } finally {
+          clearTimeout(timer)
+        }
+      } catch (e) {
+        const msg = (e as Error).message || String(e)
+        return {
+          ok: false,
+          error: msg.includes('abort') ? 'timeout' : 'scout_unreachable',
+          detail: msg.includes('abort') ? '超 5 分钟未完成（平台可能在卡验证码）' : msg,
         }
       }
     }))

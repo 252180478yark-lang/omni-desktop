@@ -90,3 +90,4 @@ export const IPC_ANALYTICS_ECON_COMPOSITION = 'analytics:econComposition'       
 export const IPC_ANALYTICS_ECON_LOGISTICS_QUOTE = 'analytics:econLogisticsQuote'       // 物流报价测算 (重量+目的省→档位价)
 export const IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES = 'analytics:econLogisticsProvinces' // 物流目的省清单 (UI 下拉)
 export const IPC_ANALYTICS_ECON_PROFIT_RANK = 'analytics:econProfitRank'               // 毛利×销售联动估算排行
+export const IPC_ANALYTICS_INGEST_NOW = 'analytics:ingestNow'                          // 重爬数据: 触发 scout 实时取数→落库 (约1-3分钟)

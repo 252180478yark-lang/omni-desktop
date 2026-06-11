@@ -11,7 +11,7 @@
 // 取数走 window.api.analytics.* (IPC → pg 直查 + KE REST). 全 fail-open.
 // 异动/改进建议沿用 MVP 的 IPC, 在老板面"问题" tab 展示.
 import { useState, useEffect, useCallback } from 'react'
-import { BarChart3, RefreshCw, X } from 'lucide-react'
+import { BarChart3, RefreshCw, X, CloudDownload } from 'lucide-react'
 import { GlobalControls } from './analysis/GlobalControls'
 import { NlQueryBar } from './analysis/NlQueryBar'
 import { BossPanel } from './analysis/BossPanel'
@@ -93,6 +93,28 @@ function AnalysisViewInner({ onClose }: Props) {
     }
   }, [])
 
+  // 重爬数据: 触发 scout 实时取数→落库 (约1-3分钟), 跑完自动刷全部图表
+  const [ingesting, setIngesting] = useState(false)
+  const [ingestMsg, setIngestMsg] = useState<string | null>(null)
+  const onIngest = useCallback(async () => {
+    if (ingesting) return
+    setIngesting(true)
+    setIngestMsg(null)
+    try {
+      const r = await window.api.analytics.ingestNow()
+      if (r.ok) {
+        const authErr = (r.fetch_errors || []).length
+        setIngestMsg(`已重爬落库 ${r.date || ''}：指标 ${r.metric_rows_written ?? 0} 行 · 商品 ${r.product_rows_written ?? 0} 行${authErr ? ` · ${authErr} 个端点失败（可能要重登平台）` : ''}`)
+        setRefreshTick((t) => t + 1)
+        bumpRefresh()
+      } else {
+        setIngestMsg(r.error === 'scout_unreachable' ? 'scout 服务不可达（容器没起？）' : `重爬失败：${r.detail || r.error}`)
+      }
+    } finally {
+      setIngesting(false)
+    }
+  }, [ingesting, bumpRefresh])
+
   const anomalyList: AnomalyCard[] = anomalies?.anomalies || []
   const proposalList: ProposalCard[] = proposals?.proposals || []
 
@@ -121,6 +143,19 @@ function AnalysisViewInner({ onClose }: Props) {
           ))}
         </div>
         <div className="ml-auto flex items-center gap-1">
+          {ingestMsg && (
+            <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark max-w-[360px] truncate" title={ingestMsg}>{ingestMsg}</span>
+          )}
+          <button
+            type="button"
+            onClick={() => { void onIngest() }}
+            disabled={ingesting}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-claude-md border border-claude-borderSoft dark:border-claude-borderSoftDark text-claude-textSoft dark:text-claude-textSoftDark hover:text-claude-text dark:hover:text-claude-textDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark disabled:opacity-50"
+            title="去罗盘/云图/抖店真抓一遍再落库（与每日 09:00 自动任务同链路，约 1-3 分钟）"
+          >
+            <CloudDownload className={cn('w-3.5 h-3.5', ingesting && 'animate-claude-pulse')} />
+            {ingesting ? '重爬中…' : '重爬数据'}
+          </button>
           <button
             type="button"
             onClick={() => { setRefreshTick((t) => t + 1); bumpRefresh() }}

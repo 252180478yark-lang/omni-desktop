@@ -959,6 +959,19 @@ export interface EconProfitRankRow {
   margin_pct: number | null
   est_gross_profit: number | null      // gmv * margin_pct
 }
+// --- 重爬数据 (scout 实时取数→落库, POST /api/v1/scout/metrics/ingest) ---
+export interface AnalyticsIngestNowResult {
+  ok: boolean
+  date?: string                       // 落库日期 (Asia/Shanghai)
+  metric_rows_written?: number
+  benchmark_rows_written?: number
+  product_rows_written?: number
+  fetch_errors?: string[]             // 端点抓取失败清单 (cookie 过期会在这里出现)
+  extract_errors?: string[]
+  error?: string                      // scout_unreachable / 超时等
+  detail?: string
+}
+
 export interface EconProfitRankResult {
   ok: boolean
   rows: EconProfitRankRow[]            // est_gross_profit DESC NULLS LAST

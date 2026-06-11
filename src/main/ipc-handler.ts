@@ -1290,6 +1290,24 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_ANALYTICS_INGEST_NOW, wrapHandler(IPC_ANALYTICS_INGEST_NOW,
     async (): Promise<AnalyticsIngestNowResult> => {
       try {
+        // 先同步 SKU (g-list 价格/库存/状态, ~30-90s, fail-open) — 老板语义里"重爬"=全更新
+        let skuSynced: number | undefined
+        try {
+          const sc = new AbortController()
+          const st = setTimeout(() => sc.abort(), 120_000)
+          try {
+            const sresp = await fetch('http://localhost:8009/api/v1/scout/skus/sync', {
+              method: 'POST', signal: sc.signal,
+            })
+            if (sresp.ok) {
+              const sdata = await sresp.json() as { ok: boolean; upserted?: number }
+              if (sdata.ok) skuSynced = sdata.upserted
+            }
+          } finally {
+            clearTimeout(st)
+          }
+        } catch { /* SKU 同步失败不挡指标爬取 */ }
+
         const ctrl = new AbortController()
         const timer = setTimeout(() => ctrl.abort(), 300_000)
         try {
@@ -1300,7 +1318,7 @@ export function registerIpcHandlers(): void {
             return { ok: false, error: 'scout_error', detail: `HTTP ${resp.status}` }
           }
           const data = await resp.json() as AnalyticsIngestNowResult
-          return data
+          return { ...data, sku_synced: skuSynced }
         } finally {
           clearTimeout(timer)
         }

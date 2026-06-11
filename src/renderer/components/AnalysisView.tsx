@@ -104,7 +104,7 @@ function AnalysisViewInner({ onClose }: Props) {
       const r = await window.api.analytics.ingestNow()
       if (r.ok) {
         const authErr = (r.fetch_errors || []).length
-        setIngestMsg(`已重爬落库 ${r.date || ''}：指标 ${r.metric_rows_written ?? 0} 行 · 商品 ${r.product_rows_written ?? 0} 行${authErr ? ` · ${authErr} 个端点失败（可能要重登平台）` : ''}`)
+        setIngestMsg(`已重爬落库 ${r.date || ''}：指标 ${r.metric_rows_written ?? 0} 行 · 商品 ${r.product_rows_written ?? 0} 行${r.sku_synced != null ? ` · SKU 同步 ${r.sku_synced}` : ''}${authErr ? ` · ${authErr} 个端点失败（可能要重登平台）` : ''}`)
         setRefreshTick((t) => t + 1)
         bumpRefresh()
       } else {
@@ -151,7 +151,7 @@ function AnalysisViewInner({ onClose }: Props) {
             onClick={() => { void onIngest() }}
             disabled={ingesting}
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-claude-md border border-claude-borderSoft dark:border-claude-borderSoftDark text-claude-textSoft dark:text-claude-textSoftDark hover:text-claude-text dark:hover:text-claude-textDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark disabled:opacity-50"
-            title="去罗盘/云图/抖店真抓一遍再落库（与每日 09:00 自动任务同链路，约 1-3 分钟）"
+            title="先同步 SKU(价格/状态) 再去罗盘/云图/抖店抓一遍落库（约 2-4 分钟）。注意: 趋势序列是平台 T+1 口径, 最新点恒为昨天"
           >
             <CloudDownload className={cn('w-3.5 h-3.5', ingesting && 'animate-claude-pulse')} />
             {ingesting ? '重爬中…' : '重爬数据'}

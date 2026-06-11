@@ -966,6 +966,7 @@ export interface AnalyticsIngestNowResult {
   metric_rows_written?: number
   benchmark_rows_written?: number
   product_rows_written?: number
+  sku_synced?: number                 // 前置 SKU 同步 (g-list 价格/状态) 的 upsert 数; 失败为 undefined
   fetch_errors?: string[]             // 端点抓取失败清单 (cookie 过期会在这里出现)
   extract_errors?: string[]
   error?: string                      // scout_unreachable / 超时等

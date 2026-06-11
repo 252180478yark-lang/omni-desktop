@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Sidebar } from './Sidebar'
 import { WelcomeScreen } from './WelcomeScreen'
 import { MessageStream } from './MessageStream'
@@ -12,8 +12,8 @@ import { TabBar } from './TabBar'
 import { BrowserViewBoundsSync } from './BrowserViewBoundsSync'
 import { TabErrorOverlay } from './TabErrorOverlay'
 import { CommandPalette } from './CommandPalette'
-import { SkillPicker } from './SkillPicker'
 import type { ChatAttachment, MessageRatingCategory } from '@shared/types'
+import { matchSkills } from '@/lib/skill-matcher'
 import { useAgentChat } from '@/hooks/useAgentChat'
 import { useNotification } from '@/hooks/useNotification'
 import { useDarkMode } from '@/hooks/useDarkMode'
@@ -38,9 +38,7 @@ function ChatLayoutInner() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 切片 6: ⌘K 命令面板 open state
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
-  // 技能选择器 (交互便捷性 Track 第 1 棒): Ctrl+J / InputBar 按钮 / WelcomeScreen 主按钮 / 命令面板都能开
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false)
-  // 技能面板「填入输入框」: nonce 时间戳保证同文案重复注入也触发 InputBar 的 useEffect
+  // 技能建议卡「填入输入框」: nonce 时间戳保证同文案重复注入也触发 InputBar 的 useEffect
   const [draftInject, setDraftInject] = useState<{ text: string; nonce: number } | null>(null)
   // Bug 记忆库 phase A+ (2026-05-28): Bug 库 modal open state
   const [bugLibraryOpen, setBugLibraryOpen] = useState(false)
@@ -70,28 +68,10 @@ function ChatLayoutInner() {
     if (permission === 'default') requestPermission()
   }, [permission, requestPermission])
 
-  // 切片 6: ⌘K / Ctrl+K 全局 hook 触发 CommandPalette toggle;
-  // Ctrl/Cmd+J 开技能面板 (grep 确认 J 未被其他 keydown 占用)
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        setSkillPickerOpen(false)  // 两个模态互斥, 防叠开后一次 Esc 关俩
-        setCommandPaletteOpen((open) => !open)
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
-        e.preventDefault()
-        setCommandPaletteOpen(false)
-        setSkillPickerOpen((open) => !open)
-      }
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [])
-
   const {
     session, messages, running, status, activeTool, stats, error,
     sendPrompt, cancel, decideGate, resolveRunReview,
+    injectSkillSuggest, resolveSkillSuggest,
   } = useAgentChat(currentId, {
     onTaskDone: (_sid, dur) => {
       if (typeof document !== 'undefined' && document.hidden) {
@@ -106,20 +86,85 @@ function ChatLayoutInner() {
   })
 
   // agent 忙碌态统一口径 (与 InputBar.isBusy 对齐: 含 waiting_gate + running) —
-  // SkillPicker「开始执行」与 RunReviewCard 按钮共用, 防一键掐掉正在等 Human Gate 审批的运行
+  // SkillSuggestCard「开始执行」与 RunReviewCard 按钮共用, 防一键掐掉正在等 Human Gate 审批的运行
   const agentBusy = status === 'thinking' || status === 'tool_running' || status === 'waiting_gate' || running
 
-  // 通用入口: 无 session 时自动 createSession + openSession 再 send.
+  // 无 session 时自动 createSession + openSession (universalSend / 技能建议卡注入共用)
+  const ensureSession = useCallback(async (): Promise<string> => {
+    if (currentId) return currentId
+    const s = await window.api.createSession({})
+    await window.api.openSession(s.id)
+    setCurrentId(s.id)
+    return s.id
+  }, [currentId])
+
+  // 通用发送入口: 不做技能拦截 (WelcomeScreen 建议卡 / RunReviewCard 继续重来 /
+  // 技能建议卡回调 都直走这里, 防拦截循环)
   const universalSend = useCallback(async (prompt: string, attachments?: ChatAttachment[]) => {
-    let sid = currentId
-    if (!sid) {
-      const s = await window.api.createSession({})
-      sid = s.id
-      await window.api.openSession(sid)
-      setCurrentId(sid)
-    }
+    const sid = await ensureSession()
     sendPrompt(sid, prompt, attachments)
-  }, [currentId, sendPrompt])
+  }, [ensureSession, sendPrompt])
+
+  // InputBar 专属发送入口 (流内技能交互): 关键词命中 → 只插建议卡不发送; 没命中 → 直发。
+  // 仅 InputBar.onSend 走它 — 其他入口都直走 universalSend, 防"继续/重来"被反复拦截。
+  const handleUserSend = useCallback(async (text: string, attachments?: ChatAttachment[]) => {
+    const matches = matchSkills(text)
+    if (matches.length > 0) {
+      await ensureSession()
+      injectSkillSuggest({ text, candidates: matches.map((m) => m.skill.id), attachments })
+      return
+    }
+    await universalSend(text, attachments)
+  }, [ensureSession, injectSkillSuggest, universalSend])
+
+  // 流内全菜单卡 (替代 0.3.1 的 SkillPicker 模态): Ctrl+J / InputBar ✨ /
+  // WelcomeScreen 主按钮 / 命令面板共用入口
+  const openSkillMenu = useCallback(async () => {
+    setCommandPaletteOpen(false)  // 互斥: 开菜单卡前关命令面板
+    await ensureSession()
+    injectSkillSuggest({ text: '', candidates: [] })
+  }, [ensureSession, injectSkillSuggest])
+
+  // InputBar "/" 行内菜单确认: 单候选卡 (SkillSuggestCard 检测单候选+无原话直进 form 态)
+  const handlePickSlash = useCallback(async (skillId: string) => {
+    await ensureSession()
+    injectSkillSuggest({ text: '', candidates: [skillId] })
+  }, [ensureSession, injectSkillSuggest])
+
+  // 技能建议卡 4 个拍板回调 (MessageStream 透传给 SkillSuggestCard)
+  const onSkillSuggest = useMemo(() => ({
+    run: (id: string, skillId: string, prompt: string) => {
+      const card = messages.find((m) => m.id === id && m.role === 'skill_suggest')
+      resolveSkillSuggest(id, 'ran', skillId)
+      universalSend(prompt, card?.suggest_attachments).catch(console.error)
+    },
+    direct: (id: string) => {
+      const card = messages.find((m) => m.id === id && m.role === 'skill_suggest')
+      resolveSkillSuggest(id, 'sent')
+      if (card?.suggest_text) {
+        universalSend(card.suggest_text, card.suggest_attachments).catch(console.error)
+      }
+    },
+    draft: (prompt: string) => setDraftInject({ text: prompt, nonce: Date.now() }),
+    dismiss: (id: string) => resolveSkillSuggest(id, 'dismissed'),
+  }), [messages, resolveSkillSuggest, universalSend])
+
+  // 切片 6: ⌘K / Ctrl+K 全局 hook 触发 CommandPalette toggle;
+  // Ctrl/Cmd+J 在消息流里插全菜单技能卡 (0.3.1 模态已删, 改流内)
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandPaletteOpen((open) => !open)
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault()
+        openSkillMenu().catch(console.error)  // 内部先关 CommandPalette (互斥保留)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [openSkillMenu])
 
   // 执行结果满意度闭环 (run_review 卡拍板): 评分入反馈飞轮 + 按需自动发下一句.
   // 评分失败不阻断主流程 (try/catch 吞错) — 卡片体验优先, 飞轮数据尽力而为.
@@ -199,12 +244,13 @@ function ChatLayoutInner() {
                   onDecideGate={decideGate}
                   onRunReview={handleRunReview}
                   reviewBusy={agentBusy}
+                  onSkillSuggest={onSkillSuggest}
                 />
               </>
             ) : (
               <WelcomeScreen
                 onPickPrompt={(p) => { universalSend(p).catch(console.error) }}
-                onOpenSkillPicker={() => setSkillPickerOpen(true)}
+                onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
               />
             )}
             <InputBar
@@ -212,9 +258,10 @@ function ChatLayoutInner() {
               running={running}
               status={status}
               activeTool={activeTool}
-              onSend={(p, atts) => { universalSend(p, atts).catch(console.error) }}
+              onSend={(p, atts) => { handleUserSend(p, atts).catch(console.error) }}
               onCancel={cancel}
-              onOpenSkillPicker={() => setSkillPickerOpen(true)}
+              onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
+              onPickSlash={(skillId) => { handlePickSlash(skillId).catch(console.error) }}
               draftInject={draftInject}
             />
             {error && (
@@ -253,15 +300,7 @@ function ChatLayoutInner() {
         currentId={currentId}
         onSelectSession={(id) => setCurrentId(id)}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenSkillPicker={() => setSkillPickerOpen(true)}
-      />
-      {/* 技能选择器 (Ctrl+J): 选技能填参数 → 直接跑 (universalSend) 或填入输入框微调 */}
-      <SkillPicker
-        open={skillPickerOpen}
-        busy={agentBusy}
-        onClose={() => setSkillPickerOpen(false)}
-        onRun={(p) => { universalSend(p).catch(console.error) }}
-        onDraft={(p) => setDraftInject({ text: p, nonce: Date.now() })}
+        onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
       />
     </div>
   )

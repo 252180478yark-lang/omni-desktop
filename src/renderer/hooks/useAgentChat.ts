@@ -50,6 +50,11 @@ interface UseAgentChatResult {
   decideGate: (shortId: string, decision: 'approved' | 'rejected', note?: string) => void
   // 执行结果满意度闭环: run_review 卡拍板后原地写 review_decision (仿 decideGate)
   resolveRunReview: (reviewId: string, decision: 'continue' | 'finish' | 'regen') => void
+  // 流内技能建议卡: 合成一张 skill_suggest 卡 (易失, history 重放不含);
+  // candidates=[] 表示全菜单卡 (Ctrl+J / ✨ / "/" 行内菜单入口)
+  injectSkillSuggest: (arg: { text: string; candidates: string[]; attachments?: ChatAttachment[] }) => void
+  // skill_suggest 卡拍板: 原地写 suggest_decision (仿 resolveRunReview)
+  resolveSkillSuggest: (id: string, decision: 'ran' | 'sent' | 'dismissed', ranSkill?: string) => void
   setRunning: (v: boolean) => void
 }
 
@@ -96,7 +101,17 @@ export function useAgentChat(
     window.api.openSession(sessionId).then(({ session: s, history }) => {
       if (cancelled) return
       setSession(s)
-      setMessages(history)
+      // 技能建议卡保活: WelcomeScreen 首句命中技能时走 ensureSession → setCurrentId →
+      // 本 effect 重拉 history 会晚于 injectSkillSuggest 落地, 直接 setMessages(history)
+      // 会把刚插的卡冲掉。只保留"未决 + (session_id 为空串=建 session 当口插入 或 属于本
+      // session)"的 skill_suggest 卡, 其余按 history 重放 (合成卡本就易失, 不进 history)。
+      setMessages((prev) => {
+        const keep = prev.filter((m) =>
+          m.role === 'skill_suggest' && !m.suggest_decision &&
+          (!m.session_id || m.session_id === sessionId),
+        )
+        return keep.length > 0 ? [...history, ...keep] : history
+      })
       setStatus('idle')
       setActiveTool(null)
       // 历史 tool_call 计数 (累计统计的一部分)
@@ -247,6 +262,39 @@ export function useAgentChat(
     )))
   }, [])
 
+  // 流内技能建议卡 (交互便捷性 Track 第 3 棒): 先把所有未决卡置 dismissed (只留最新活卡),
+  // 再 append 新卡。注意: 刚 ensureSession 完时本 hook 的 sessionId 可能还是旧值 (state
+  // 未传播), 卡 session_id 容忍空串 — openSession effect 的保活过滤认空串为"本 session"。
+  const injectSkillSuggest = useCallback((arg: { text: string; candidates: string[]; attachments?: ChatAttachment[] }) => {
+    setMessages((prev) => {
+      const next: ChatMessage[] = prev.map((m) =>
+        m.role === 'skill_suggest' && !m.suggest_decision
+          ? { ...m, suggest_decision: 'dismissed' as const }
+          : m,
+      )
+      next.push({
+        id: `suggest-${prev.length}-${arg.text.slice(0, 12) || 'menu'}`,
+        session_id: sessionId || '',
+        role: 'skill_suggest',
+        text: '',
+        suggest_text: arg.text,
+        suggest_candidates: arg.candidates,
+        suggest_attachments: arg.attachments,
+        created_at: new Date().toISOString(),
+      })
+      return next
+    })
+  }, [sessionId])
+
+  // skill_suggest 卡拍板: 原地 patch (仿 resolveRunReview; 发送/draft 编排在 ChatLayout)
+  const resolveSkillSuggest = useCallback((id: string, decision: 'ran' | 'sent' | 'dismissed', ranSkill?: string) => {
+    setMessages((prev) => prev.map((m) => (
+      m.id === id && m.role === 'skill_suggest'
+        ? { ...m, suggest_decision: decision, suggest_ran_skill: ranSkill }
+        : m
+    )))
+  }, [])
+
   return {
     session,
     messages,
@@ -259,6 +307,8 @@ export function useAgentChat(
     cancel,
     decideGate,
     resolveRunReview,
+    injectSkillSuggest,
+    resolveSkillSuggest,
     setRunning,
   }
 }

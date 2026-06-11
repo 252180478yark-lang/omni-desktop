@@ -35,7 +35,7 @@ export interface ClaudeStreamChunk {
 export interface ChatMessage {
   id: string
   session_id: string
-  role: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'human_gate' | 'system' | 'run_review'
+  role: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'human_gate' | 'system' | 'run_review' | 'skill_suggest'
   // role='user' | 'assistant' 时
   text?: string
   // role='tool_call' 时
@@ -57,6 +57,18 @@ export interface ChatMessage {
   review_decision?: 'continue' | 'finish' | 'regen'
   // 被评分的 assistant 消息 id (rateMessage 的 message_id 用它)
   review_target_id?: string
+  // role='skill_suggest' 时 (handleUserSend 命中技能关键词后合成的流内建议卡;
+  // 同 run_review 易失: 只活在本次会话内存, history 重放不含)
+  // 老板原话 (全菜单模式 Ctrl+J/✨ 时为 '')
+  suggest_text?: string
+  // 候选技能 id 列表 (skill-registry id; 空数组 = 全菜单卡)
+  suggest_candidates?: string[]
+  // 随原话一起拦下的附件 (执行/直发时透传给 universalSend)
+  suggest_attachments?: ChatAttachment[]
+  // 已决态: ran=执行了技能 / sent=直接发送原话 / dismissed=算了
+  suggest_decision?: 'ran' | 'sent' | 'dismissed'
+  // decision='ran' 时记录跑的是哪个技能 (置灰 chip 显示用)
+  suggest_ran_skill?: string
   created_at: string
 }
 

@@ -6,6 +6,7 @@ import { MessageBubble } from './MessageBubble'
 import { ToolResultCard } from './ToolResultCard'
 import { HumanGateCard } from './HumanGateCard'
 import { RunReviewCard } from './RunReviewCard'
+import { SkillSuggestCard } from './SkillSuggestCard'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ExecutionTimeline } from './ExecutionTimeline'
 import { cn } from '@/lib/cn'
@@ -73,6 +74,13 @@ interface Props {
   onRunReview: (reviewId: string, decision: 'continue' | 'finish' | 'regen', payload?: { category?: string; note?: string }) => void
   // agent 忙碌态 (含 waiting_gate + running, ChatLayout 统一算) — 禁点满意度卡, 防一键掐掉等审批的运行
   reviewBusy: boolean
+  // 流内技能建议卡 4 个拍板回调 (打包成对象, 防 props 爆炸; 编排在 ChatLayout)
+  onSkillSuggest: {
+    run: (id: string, skillId: string, prompt: string) => void
+    direct: (id: string) => void
+    draft: (prompt: string) => void
+    dismiss: (id: string) => void
+  }
 }
 
 /**
@@ -84,10 +92,11 @@ interface Props {
  * - tool_result → ToolResultCard (附件 + raw JSON; ml-11 同上)
  * - human_gate → HumanGateCard (老板批/驳)
  * - run_review → RunReviewCard (task_done 后合成的满意度卡; 不并入时间线, 独立渲染)
+ * - skill_suggest → SkillSuggestCard (handleUserSend 命中技能关键词合成的流内建议卡; 同上独立渲染)
  * - system + text 含 thinking → ThinkingBlock (淡灰斜体, 折叠)
  * - 末尾根据 status 加 pulse (thinking / tool_running)
  */
-export function MessageStream({ messages, status, activeTool, onDecideGate, onRunReview, reviewBusy }: Props) {
+export function MessageStream({ messages, status, activeTool, onDecideGate, onRunReview, reviewBusy, onSkillSuggest }: Props) {
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -168,6 +177,21 @@ export function MessageStream({ messages, status, activeTool, onDecideGate, onRu
                 decision={m.review_decision}
                 busy={reviewBusy}
                 onDecide={(d, payload) => onRunReview(m.id, d, payload)}
+              />
+            )
+          }
+
+          // 流内技能建议卡 (handleUserSend / Ctrl+J / "/" 行内菜单合成; 不进时间线)
+          if (m.role === 'skill_suggest') {
+            return (
+              <SkillSuggestCard
+                key={m.id}
+                message={m}
+                busy={reviewBusy}
+                onRun={onSkillSuggest.run}
+                onDirectSend={onSkillSuggest.direct}
+                onDraft={onSkillSuggest.draft}
+                onDismiss={onSkillSuggest.dismiss}
               />
             )
           }

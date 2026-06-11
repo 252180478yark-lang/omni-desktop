@@ -1,7 +1,8 @@
-import { useState, useRef, useEffect } from 'react'
-import { Send, Paperclip, X, Square, Loader2, Pause, Check, Mic, Sparkles } from 'lucide-react'
+import { useState, useRef, useEffect, useMemo } from 'react'
+import { Send, Paperclip, X, Square, Loader2, Pause, Check, Mic, Sparkles, Wrench } from 'lucide-react'
 import type { ChatAttachment } from '@shared/types'
 import type { AgentStatus, ActiveToolHint } from '@/hooks/useAgentChat'
+import { SKILL_REGISTRY } from '@/lib/skill-registry'
 import { cn } from '@/lib/cn'
 
 interface Props {
@@ -16,9 +17,11 @@ interface Props {
   activeTool: ActiveToolHint | null
   onSend: (prompt: string, attachments?: ChatAttachment[]) => void
   onCancel: () => void
-  /** 技能选择器: 工具条 Sparkles 按钮 (Ctrl+J 同款入口) */
-  onOpenSkillPicker?: () => void
-  /** 技能面板「填入输入框」: nonce 变化时把 text 填进输入框 (同文案重复注入也触发) */
+  /** 流内技能菜单卡: 工具条 Sparkles 按钮 (Ctrl+J 同款入口, 在消息流里插全菜单卡) */
+  onOpenSkillMenu?: () => void
+  /** "/" 行内菜单确认: ChatLayout 注入单候选技能卡 (直进 form 态) */
+  onPickSlash?: (skillId: string) => void
+  /** 技能建议卡「填入输入框」: nonce 变化时把 text 填进输入框 (同文案重复注入也触发) */
   draftInject?: { text: string; nonce: number } | null
 }
 
@@ -57,13 +60,17 @@ function attachmentTypeForMime(mime: string, filename: string): ChatAttachment['
  * - isBusy (thinking/tool_running/waiting_gate) → Send 变 Square 红色 cancel
  * - idle/done → Send 锈橙 enabled (有内容时)
  */
-export function InputBar({ sessionId, running, status, activeTool, onSend, onCancel, onOpenSkillPicker, draftInject }: Props) {
+export function InputBar({ sessionId, running, status, activeTool, onSend, onCancel, onOpenSkillMenu, onPickSlash, draftInject }: Props) {
   const [input, setInput] = useState('')
   const [files, setFiles] = useState<UploadedFile[]>([])
   const [uploading, setUploading] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  // "/" 行内菜单: 输入以 '/' 开头且第一段未敲空格时浮出; Esc 关到下次输入变化
+  const [slashIdx, setSlashIdx] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState(false)
+  const slashListRef = useRef<HTMLDivElement | null>(null)
   // 语音输入: 录音(MediaRecorder) → KE 本地 faster-whisper 转写 → append 到输入框
   const [recording, setRecording] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
@@ -72,6 +79,38 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
 
   // 切片 6: isBusy 由 status 推 (running 跟 status 应该同步, 用 status 更精细)
   const isBusy = status === 'thinking' || status === 'tool_running' || status === 'waiting_gate' || running
+
+  // "/" 行内菜单候选: '/' 后第一段 (无空格) 当前缀, 子串过滤 id/name/desc
+  const slashItems = useMemo(() => {
+    if (!onPickSlash || slashDismissed) return []
+    const m = /^\/(\S*)$/.exec(input)
+    if (!m) return []
+    const q = (m[1] || '').toLowerCase()
+    if (!q) return SKILL_REGISTRY
+    return SKILL_REGISTRY.filter((s) =>
+      `${s.id} ${s.name} ${s.desc}`.toLowerCase().includes(q))
+  }, [input, slashDismissed, onPickSlash])
+  const slashOpen = slashItems.length > 0
+
+  // 输入变化 → 解除 Esc 关闭 + 选中项归零 (过滤结果变了防越界)
+  useEffect(() => {
+    setSlashDismissed(false)
+    setSlashIdx(0)
+  }, [input])
+
+  // 选中项滚进可视区 (仿 CommandPalette)
+  useEffect(() => {
+    if (!slashListRef.current) return
+    const el = slashListRef.current.querySelector<HTMLElement>(`[data-slash-idx="${slashIdx}"]`)
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [slashIdx])
+
+  /** "/" 菜单确认: 通知 ChatLayout 注入单候选技能卡 + 清空输入框 */
+  const confirmSlash = (skillId: string) => {
+    onPickSlash?.(skillId)
+    setInput('')
+    if (textareaRef.current) textareaRef.current.style.height = 'auto'
+  }
 
   // 技能面板「填入输入框」: nonce 变化 → text 填进输入框并聚焦 (老板可微调再发)
   useEffect(() => {
@@ -239,7 +278,7 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
           onDragLeave={() => setDragOver(false)}
           onPaste={handlePaste}
           className={cn(
-            'flex items-end gap-2 px-3 py-2 rounded-claude-lg',
+            'relative flex items-end gap-2 px-3 py-2 rounded-claude-lg',
             'bg-claude-card dark:bg-claude-cardDark',
             'border transition-colors',
             'shadow-lg shadow-claude-border/30 dark:shadow-black/30',
@@ -247,6 +286,66 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
               ? 'border-claude-accent dark:border-claude-accentDark border-dashed bg-claude-accentBg/40 dark:bg-claude-accentBgDark/40'
               : 'border-claude-border dark:border-claude-borderDark focus-within:border-claude-accent dark:focus-within:border-claude-accentDark',
           )}>
+          {/* "/" 行内技能菜单 (输入框上方浮出; ↑↓ 选 Enter/Tab 确认 Esc 关) */}
+          {slashOpen && (
+            <div className={cn(
+              'absolute bottom-full left-0 right-0 mb-2 z-20',
+              'rounded-claude-md overflow-hidden',
+              'bg-claude-card dark:bg-claude-cardDark',
+              'border border-claude-border dark:border-claude-borderDark',
+              'shadow-xl shadow-black/20',
+            )}>
+              <div ref={slashListRef} className="max-h-64 overflow-y-auto py-1">
+                {slashItems.map((s, idx) => {
+                  const isActive = idx === slashIdx
+                  return (
+                    <button
+                      key={s.id}
+                      data-slash-idx={idx}
+                      onMouseEnter={() => setSlashIdx(idx)}
+                      onMouseDown={(e) => e.preventDefault()}  // 防 textarea 失焦
+                      onClick={() => confirmSlash(s.id)}
+                      className={cn(
+                        'w-full flex items-center gap-2 px-3 py-1.5 text-left transition-colors',
+                        isActive
+                          ? 'bg-claude-accentBg dark:bg-claude-accentBgDark'
+                          : 'hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark',
+                      )}
+                    >
+                      {s.kind === 'skill'
+                        ? <Sparkles className="w-3 h-3 shrink-0 text-claude-textSoft dark:text-claude-textSoftDark" />
+                        : <Wrench className="w-3 h-3 shrink-0 text-claude-textSoft dark:text-claude-textSoftDark" />}
+                      <span className={cn(
+                        'shrink-0 font-mono text-[11px]',
+                        isActive
+                          ? 'text-claude-accent dark:text-claude-accentDark'
+                          : 'text-claude-textSoft dark:text-claude-textSoftDark',
+                      )}>
+                        /{s.id}
+                      </span>
+                      <span className="shrink-0 text-xs font-medium text-claude-text dark:text-claude-textDark">
+                        {s.name}
+                      </span>
+                      <span className="flex-1 min-w-0 text-[11px] truncate text-claude-textSoft dark:text-claude-textSoftDark">
+                        {s.desc.slice(0, 40)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className={cn(
+                'flex items-center gap-3 px-3 h-7 text-[10px]',
+                'border-t border-claude-border dark:border-claude-borderDark',
+                'text-claude-textWeak dark:text-claude-textWeakDark',
+                'bg-claude-bgSoft/60 dark:bg-claude-bgSoftDark/60',
+              )}>
+                <span>↑↓ 选</span>
+                <span>Enter/Tab 确认</span>
+                <span>Esc 关</span>
+                <span className="ml-auto">{slashItems.length} 个技能</span>
+              </div>
+            </div>
+          )}
           <button
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading || !sessionId}
@@ -268,14 +367,14 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
             onChange={handleFileUpload}
             className="hidden"
           />
-          {onOpenSkillPicker && (
+          {onOpenSkillMenu && (
             <button
-              onClick={onOpenSkillPicker}
+              onClick={onOpenSkillMenu}
               className={cn(
                 'shrink-0 w-9 h-9 rounded-claude-sm flex items-center justify-center transition-colors',
                 'text-claude-textSoft dark:text-claude-textSoftDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark',
               )}
-              title="技能面板 (Ctrl+J)"
+              title="技能菜单 (Ctrl+J)，或输入 / 快速选"
             >
               <Sparkles className="w-4 h-4" />
             </button>
@@ -305,12 +404,38 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
             onChange={(e) => setInput(e.target.value)}
             onInput={handleTextareaInput}
             onKeyDown={(e) => {
+              // IME 组词中 (中文输入法) 不抢 Enter/方向键
+              if (e.nativeEvent.isComposing) return
+              if (slashOpen) {
+                // 菜单开着时 Enter/Tab/↑↓/Esc 被菜单消费, 与发送互斥
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault()
+                  setSlashIdx((i) => Math.min(slashItems.length - 1, i + 1))
+                  return
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setSlashIdx((i) => Math.max(0, i - 1))
+                  return
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  const item = slashItems[slashIdx]
+                  if (item) confirmSlash(item.id)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setSlashDismissed(true)
+                  return
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
                 handleSend()
               }
             }}
-            placeholder={isBusy ? '可以先输入下一条…（等当前跑完再发）' : '问点啥…（Enter 发送，Shift+Enter 换行）'}
+            placeholder={isBusy ? '可以先输入下一条…（等当前跑完再发）' : '问点啥…（Enter 发送，Shift+Enter 换行，/ 选技能）'}
             rows={1}
             className={cn(
               'flex-1 resize-none bg-transparent border-0 focus:outline-none text-sm py-1',

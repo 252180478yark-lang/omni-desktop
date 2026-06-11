@@ -1,6 +1,6 @@
-// 技能选择器注册表 (交互便捷性 Track 第 1 棒)
-// 纯数据 + 组 prompt 逻辑, 不碰 IPC / 组件状态. SkillPicker 读这里渲染左列清单 +
-// 右栏参数表单, buildPrompt(values) 生成最终 prompt 经 ChatLayout.universalSend
+// 技能注册表 (交互便捷性 Track 第 1 棒; 流内化改造后由 SkillSuggestCard 消费)
+// 纯数据 + 组 prompt 逻辑, 不碰 IPC / 组件状态. SkillSuggestCard 读这里渲染候选列表/
+// 全菜单 + 参数表单, skill-matcher 按关键词出候选; buildPrompt(values) 生成最终 prompt 经 ChatLayout.universalSend
 // 原文走 stdin 直达 claude CLI (cwd=E:\agent\omni, /<skill-name> 前缀强制触发
 // .claude/skills 下对应业务 skill; 快捷工具项不带斜杠, 一句话话术让 claude 调对应 tool).
 

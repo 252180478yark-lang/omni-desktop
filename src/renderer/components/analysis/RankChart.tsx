@@ -12,10 +12,9 @@ import { ChartCard } from './ChartCard'
 import { fmtMetric, SERIES_COLORS } from '@/lib/metric-format'
 import { chartTooltipStyle } from '@/lib/chart-theme'
 
+// 只留 SKU 级真有落库行的指标 (click/buyer 的 SKU 级零落库, 选了恒空 — 2026-06-11 审计)
 const RANK_METRICS = [
-  { m: 'gmv_paid', label: '支付金额', unit: '元' },
-  { m: 'product_click_uv', label: '点击人数', unit: '人' },
-  { m: 'buyer_count', label: '买家数', unit: '人' },
+  { m: 'gmv_paid', label: '支付金额(近7天)', unit: '元' },
 ]
 
 export function RankChart() {

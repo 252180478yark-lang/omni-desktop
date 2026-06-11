@@ -585,6 +585,8 @@ export interface MetricKpi {
   industry_top: number | null
   percentile: number | null   // 0-1, 你在同行的分位
   industry_rank: number | null
+  // sum/avg 型指标在窗口内实际有数据的天数 (给"自家日均"与覆盖率提示用; latest 型为 null)
+  covered_days?: number | null
   // 越小越好的指标 (rank 类) 翻转涨跌色用
   lower_is_better: boolean
 }
@@ -830,6 +832,8 @@ export interface EconOverviewResult {
   fee_rate: number                   // 抖音扣点 (查不到兜底 0.05)
   fee_rate_source: 'channel_fees' | 'default'
   as_of: string | null
+  // 售价 (mvp_sku) 最后更新时间 — 抖店 session 过期会静默停更, UI 超 48h 标陈旧
+  price_as_of?: string | null
   error?: string
 }
 

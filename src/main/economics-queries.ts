@@ -146,14 +146,16 @@ async function skuEconCore(skuIds?: string[]): Promise<{
     // 缺自有成本行 → 成本 null (共享兜底行「默认运费/包材」恒在, 只靠它们会把缺成本 SKU
     // 算成 ~8 元成本的虚高毛利排到榜首); 有自有行 → own + 共享
     const cost = own ? own.total + sharedTotal : null
-    const sale = numOrNull(s.price_min)
+    const rawSale = numOrNull(s.price_min)
+    // 抓价失败会把 price_min 写成 0 — 0 售价算出"净利 -17.5"是假数, 经济字段全 null
+    const sale = rawSale != null && rawSale > 0 ? rawSale : null
     const fee = sale != null ? sale * rate : null
     const net = sale != null && cost != null && fee != null ? sale - cost - fee : null
-    const margin = net != null && sale != null && sale > 0 ? net / sale : null
+    const margin = net != null && sale != null ? net / sale : null
     return {
       sku_id: s.id,
       sku_name: s.name ?? null,
-      price_min: sale,
+      price_min: rawSale,
       price_max: numOrNull(s.price_max),
       unit_cost_total: cost,
       shared_cost_total: own ? sharedTotal : null,
@@ -173,11 +175,13 @@ async function skuEconCore(skuIds?: string[]): Promise<{
 
 export async function econOverview(): Promise<EconOverviewResult> {
   const pool = getPgPool()
-  const [core, compRows] = await Promise.all([
+  const [core, compRows, priceAsOfRow] = await Promise.all([
     skuEconCore(),
     pool.query<{ sku_id: string }>(
       `SELECT DISTINCT sku_id FROM accounting.sku_components WHERE is_active`,
     ),
+    // 售价新鲜度: 抖店 g-list 每日抓挂牌价写 mvp_sku, session 过期会静默停更 — UI 标陈旧
+    pool.query<{ t: Date | null }>(`SELECT MAX(updated_at) AS t FROM mvp_sku WHERE id <> '_SHOP_'`),
   ])
   const hasComp = new Set(compRows.rows.map((r) => r.sku_id))
   const rows: EconOverviewRow[] = core.rows.map((r) => ({
@@ -191,12 +195,14 @@ export async function econOverview(): Promise<EconOverviewResult> {
     if (b.margin_pct == null) return -1
     return b.margin_pct - a.margin_pct
   })
+  const pa = priceAsOfRow.rows[0]?.t
   return {
     ok: true,
     rows,
     fee_rate: core.fee_rate,
     fee_rate_source: core.fee_rate_source,
     as_of: new Date().toISOString(),
+    price_as_of: pa instanceof Date ? pa.toISOString() : (pa ? String(pa) : null),
   }
 }
 
@@ -559,19 +565,22 @@ export async function econLogisticsProvinces(): Promise<EconLogisticsProvincesRe
 
 // ─────────────────────────── 7) 毛利×销售联动 (估算) ───────────────────────────
 
-const ESTIMATE_NOTE = '估算 = SKU 支付GMV × 单件毛利率（员工口径成本），未扣广告费/退款，仅供排序参考'
+const ESTIMATE_NOTE = '估算 = SKU 近7天滚动GMV（罗盘窗口快照·窗口内最新值）× 单件毛利率（员工口径成本），未扣广告费/退款，仅供排序参考'
 
 export async function econProfitRank(range: AnalyticsRange): Promise<EconProfitRankResult> {
   const pool = getPgPool()
   const { start, end } = resolveRange(range)
-  const gmvRows = await pool.query<{ sku_id: string; name: string | null; gmv: string; last_d: Date }>(
-    `SELECT m.sku_id, MAX(s.name) AS name, SUM(m.value) AS gmv, MAX(m.date) AS last_d
-       FROM mvp_daily_metric m
-       LEFT JOIN mvp_sku s ON s.id = m.sku_id
-      WHERE m.metric_name = 'gmv_paid' AND m.sku_id <> '_SHOP_'
-        AND m.platform = $3
-        AND m.date BETWEEN $1 AND $2
-      GROUP BY m.sku_id`,
+  // per-SKU gmv_paid 行是罗盘「近7天滚动窗口」快照 — 跨日 SUM 会把重叠窗口重复
+  // 计数 (2026-06-11 审计) → 每 SKU 取窗口内最新一日的窗口值
+  const gmvRows = await pool.query<{ sku_id: string; name: string | null; gmv: string; last_d: string | Date }>(
+    `SELECT t.sku_id, s.name, t.gmv, t.last_d
+       FROM (SELECT DISTINCT ON (m.sku_id) m.sku_id, m.value AS gmv, m.date AS last_d
+               FROM mvp_daily_metric m
+              WHERE m.metric_name = 'gmv_paid' AND m.sku_id <> '_SHOP_'
+                AND m.platform = $3
+                AND m.date BETWEEN $1 AND $2
+              ORDER BY m.sku_id, m.date DESC) t
+       LEFT JOIN mvp_sku s ON s.id = t.sku_id`,
     [start, end, 'douyin'],
   )
   if (gmvRows.rows.length === 0) {

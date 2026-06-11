@@ -30,7 +30,7 @@ const BOSS_RANK_KPIS = [
 // 服务健康红线 (体验 3 子分 + 好评/差评 + 退款) — 蓝图 §老板面 ③服务健康红线
 const BOSS_SERVICE_KPIS = [
   'experience_goods_score', 'experience_logistics_score', 'experience_service_score',
-  'positive_comment_rate', 'positive_comment_rate_peers', 'refund_rate',
+  'positive_comment_rate', 'positive_comment_rate_peers', 'refund_amt',
 ]
 // 品牌资产 (NSR 口碑 + 心智) — 蓝图 §老板面 ⑦品牌心智+NSR
 const BOSS_BRAND_KPIS = [

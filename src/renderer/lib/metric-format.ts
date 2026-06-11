@@ -35,6 +35,8 @@ export function fmtPct(pct: number | null | undefined): string {
 // 同行分位文案: percentile 0-1 → "超过 73% 同行" / "处于后 27%"
 export function fmtPercentile(pct: number | null | undefined): string {
   if (pct == null || !Number.isFinite(pct)) return ''
+  // benchmark.percentile 列实测混有"排名变动"语义 (可为负) — 越界不渲染, 防"超过 -8% 同行"
+  if (pct < 0 || pct > 1) return ''
   const p = Math.round(pct * 100)
   return `超过 ${p}% 同行`
 }

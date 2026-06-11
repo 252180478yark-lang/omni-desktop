@@ -80,6 +80,7 @@ export async function globalHealth(
     `SELECT metric_name, date, SUM(value) AS value_sum
        FROM mvp_daily_metric
       WHERE platform = $1
+        AND sku_id = '_SHOP_'
         AND metric_name = ANY($2)
         AND date >= CURRENT_DATE - ($3::int - 1)
       GROUP BY metric_name, date
@@ -90,7 +91,7 @@ export async function globalHealth(
   const asOfRows = await pool.query<{ metric_name: string; as_of: Date }>(
     `SELECT metric_name, MAX(date) AS as_of
        FROM mvp_daily_metric
-      WHERE platform = $1 AND metric_name = ANY($2)
+      WHERE platform = $1 AND sku_id = '_SHOP_' AND metric_name = ANY($2)
       GROUP BY metric_name`,
     [platform, HEALTH_METRICS],
   )
@@ -333,11 +334,12 @@ const METRIC_META: Record<string, MetricMeta> = {
   // 金额/计数类 → sum
   gmv_paid: { label: '支付金额', unit: '元', agg: 'sum' },
   gmv: { label: '成交金额', unit: '元', agg: 'sum' },
-  buyer_count: { label: '支付买家数', unit: '人', agg: 'sum' },
+  // ↓ 罗盘 flow_source_funnel 抓的是「近7天窗口」快照值, 不是日增量 — 跨日 SUM 会重复计窗 (2026-06-11 审计)
+  buyer_count: { label: '支付买家(近7天)', unit: '人', agg: 'latest' },
   buyers: { label: '买家数', unit: '人', agg: 'sum' },
   orders: { label: '订单数', unit: '单', agg: 'sum' },
-  product_click_uv: { label: '商品点击人数', unit: '人', agg: 'sum' },
-  product_show_uv: { label: '商品曝光人数', unit: '人', agg: 'sum' },
+  product_click_uv: { label: '商品点击(近7天)', unit: '人', agg: 'latest' },
+  product_show_uv: { label: '商品曝光(近7天)', unit: '人', agg: 'latest' },
   marketing_gmv: { label: '营销 GMV', unit: '元', agg: 'sum' },
   marketing_orders: { label: '营销订单', unit: '单', agg: 'sum' },
   marketing_buyers: { label: '营销买家', unit: '人', agg: 'sum' },
@@ -347,14 +349,17 @@ const METRIC_META: Record<string, MetricMeta> = {
   gmv_paid_card_7d: { label: '7日支付金额(看板)', unit: '元', agg: 'latest' },
   uv_card_show_7d: { label: '7日曝光人数(看板)', unit: '人', agg: 'latest' },
   // 比率类 → latest/avg, 单位 %
-  pay_conversion: { label: '支付转化率', unit: '%', agg: 'latest' },
+  pay_conversion: { label: '支付转化率(近7天)', unit: '%', agg: 'latest' },
   pay_conversion_card_7d: { label: '7日支付转化率', unit: '%', agg: 'latest' },
   ad_cost_ratio: { label: '广告成本占比', unit: '%', agg: 'latest', lower_is_better: true },
-  refund_rate: { label: '退款率', unit: '%', agg: 'latest', lower_is_better: true },
+  refund_rate: { label: '退款率(旧·停更)', unit: '%', agg: 'latest', lower_is_better: true },
+  refund_amt: { label: '退款金额', unit: '元', agg: 'sum', lower_is_better: true },
+  refund_order_cnt: { label: '退款单数', unit: '单', agg: 'sum', lower_is_better: true },
   search_sov: { label: '搜索声量份额', unit: '%', agg: 'latest' },
   asset_5a_a3_inflow_rate: { label: 'A3 流入率', unit: '%', agg: 'latest' },
-  asset_5a_a3_cover: { label: 'A3 覆盖率', unit: '%', agg: 'latest' },
-  customer_price: { label: '客单价', unit: '元', agg: 'latest' },
+  asset_5a_a3_cover: { label: 'A3 覆盖人数', unit: '人', agg: 'latest' },
+  customer_price: { label: '客单价(旧·停更)', unit: '元', agg: 'latest' },
+  per_customer_price: { label: '客单价', unit: '元', agg: 'latest' },
   // 评分类 → latest, 单位 分
   experience_score: { label: '体验分', unit: '分', agg: 'latest' },
   experience_product: { label: '商品体验分', unit: '分', agg: 'latest' },
@@ -394,7 +399,7 @@ const METRIC_META: Record<string, MetricMeta> = {
   ad_costed_amt: { label: '广告消耗', unit: '元', agg: 'sum' },
   show_click_rate: { label: '曝光点击率', unit: '%', agg: 'latest' },
   click_pay_rate: { label: '点击支付率', unit: '%', agg: 'latest' },
-  income_amt: { label: '商品收入', unit: '元', agg: 'latest' },
+  income_amt: { label: '商品收入', unit: '元', agg: 'sum' },
   // 新老客
   new_usr_pay_amt: { label: '新客支付额', unit: '元', agg: 'latest' },
   new_usr_pay_amt_ratio: { label: '新客支付占比', unit: '%', agg: 'latest' },
@@ -423,10 +428,12 @@ function metaOf(metric: string): MetricMeta {
 // 单位 % 的指标 (存 0-1) 在展示前 ×100; 这里取数层只返原始值, UI 按 unit 自行格式化.
 
 // --- 时间窗解析: preset → [start, end] (含两端, YYYY-MM-DD) ---
+// 本地时区取日 (中国运营日): UTC 取法在北京 0-8 点会把「今天」算成昨天;
+// 窗口锚点 'T00:00:00Z' 解析的 Date 在 UTC+8 下本地取日仍是同一天, 数学不受影响.
 function ymd(d: Date): string {
-  const y = d.getUTCFullYear()
-  const m = String(d.getUTCMonth() + 1).padStart(2, '0')
-  const dd = String(d.getUTCDate()).padStart(2, '0')
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${dd}`
 }
 export function resolveRange(range: AnalyticsRange): { start: string; end: string; days: number } {
@@ -605,11 +612,12 @@ export async function kpiSnapshot(
   const latestMetrics = metrics.filter((m) => metaOf(m).agg === 'latest')
 
   // sum/avg 型一窗一条: SUM + AVG 同查, 各 metric 各取所需
-  const sumAvgWindow = async (s: string, e: string): Promise<Map<string, { s: number; a: number }>> => {
-    const map = new Map<string, { s: number; a: number }>()
+  const sumAvgWindow = async (s: string, e: string): Promise<Map<string, { s: number; a: number; cd: number }>> => {
+    const map = new Map<string, { s: number; a: number; cd: number }>()
     if (sumAvgMetrics.length === 0) return map
     const join = cat && !skuId ? 'JOIN mvp_sku sk ON sk.id = m.sku_id' : ''
-    let sql = `SELECT m.metric_name, COALESCE(SUM(m.value), 0) AS s, COALESCE(AVG(m.value), 0) AS a
+    let sql = `SELECT m.metric_name, COALESCE(SUM(m.value), 0) AS s, COALESCE(AVG(m.value), 0) AS a,
+                      COUNT(DISTINCT m.date)::int AS cd
                  FROM mvp_daily_metric m
                  ${join}
                 WHERE m.metric_name = ANY($1) AND m.platform = $2
@@ -618,8 +626,8 @@ export async function kpiSnapshot(
     if (skuId) { sql += ` AND m.sku_id = $${params.length + 1}`; params.push(skuId) }
     else if (cat) { sql += ` AND sk.category = $${params.length + 1}`; params.push(cat) }
     sql += ' GROUP BY m.metric_name'
-    const r = await pool.query<{ metric_name: string; s: string; a: string }>(sql, params)
-    for (const row of r.rows) map.set(row.metric_name, { s: num(row.s), a: num(row.a) })
+    const r = await pool.query<{ metric_name: string; s: string; a: string; cd: number }>(sql, params)
+    for (const row of r.rows) map.set(row.metric_name, { s: num(row.s), a: num(row.a), cd: Number(row.cd) || 0 })
     return map
   }
 
@@ -663,7 +671,10 @@ export async function kpiSnapshot(
     return map
   }
 
-  // benchmark 合一条: 各 metric 截至 end 的最新一行 (仅全店口径取)
+  // benchmark 合两条 (仅全店口径取):
+  //   latest 型 → 截至 end 最新一行 (快照对快照, 同口径可比);
+  //   sum 型   → 窗口内日均 AVG(industry_avg) (benchmark 是逐日行, 拿单日值配窗口
+  //              累计会得出"自家是同行 12 倍"的反向结论 — 2026-06-11 审计) , 窗口无行回退最新一行.
   const bmAll = async (): Promise<Map<string, { avg: number | null; top: number | null; pct: number | null; rank: number | null }>> => {
     const map = new Map<string, { avg: number | null; top: number | null; pct: number | null; rank: number | null }>()
     if (skuId !== SHOP_SENTINEL) return map
@@ -686,6 +697,24 @@ export async function kpiSnapshot(
         rank: row.industry_rank ?? null,
       })
     }
+    if (sumAvgMetrics.length > 0) {
+      const w = await pool.query<{ metric_name: string; avg_w: string | null; top_w: string | null }>(
+        `SELECT metric_name, AVG(industry_avg) AS avg_w, AVG(industry_top) AS top_w
+           FROM mvp_industry_benchmark
+          WHERE metric_name = ANY($1) AND date BETWEEN $2 AND $3
+          GROUP BY metric_name`,
+        [sumAvgMetrics, start, end],
+      )
+      for (const row of w.rows) {
+        const prevRow = map.get(row.metric_name)
+        map.set(row.metric_name, {
+          avg: numOrNull(row.avg_w),
+          top: numOrNull(row.top_w),
+          pct: prevRow?.pct ?? null,
+          rank: prevRow?.rank ?? null,
+        })
+      }
+    }
     return map
   }
 
@@ -704,12 +733,12 @@ export async function kpiSnapshot(
     if (a == null || b == null || b === 0) return null
     return (a - b) / Math.abs(b)
   }
-  // 无数据 metric 值取 0 (镜像原 metricScalar 的 COALESCE(...,0): 聚合无 GROUP BY
-  // 永远返一行 0, 这里 GROUP BY 后缺行补 0 保持契约一致)
-  const pick = (metric: string, agg: 'sum' | 'latest' | 'avg', sa: Map<string, { s: number; a: number }>, l: Map<string, number>): number => {
-    if (agg === 'latest') return l.get(metric) ?? 0
+  // 窗口内完全无行 → null (UI 显 '—'), 不再补 0: 补 0 会在数据断档窗口显示
+  // "转化率 0.0% 环比 -100%" 的假崩盘 (2026-06-11 审计)
+  const pick = (metric: string, agg: 'sum' | 'latest' | 'avg', sa: Map<string, { s: number; a: number; cd: number }>, l: Map<string, number>): number | null => {
+    if (agg === 'latest') return l.has(metric) ? l.get(metric)! : null
     const row = sa.get(metric)
-    if (!row) return 0
+    if (!row) return null
     return agg === 'sum' ? row.s : row.a
   }
 
@@ -719,6 +748,7 @@ export async function kpiSnapshot(
     const prevValue = pick(metric, meta.agg, prevSA, prevL)
     const yoyValue = pick(metric, meta.agg, yoySA, yoyL)
     const bm = bmMap.get(metric) || { avg: null, top: null, pct: null, rank: null }
+    const coveredDays = meta.agg !== 'latest' ? (curSA.get(metric)?.cd ?? null) : null
     return {
       metric_name: metric,
       label: meta.label,
@@ -734,6 +764,7 @@ export async function kpiSnapshot(
       industry_top: bm.top,
       percentile: bm.pct,
       industry_rank: bm.rank,
+      covered_days: coveredDays,
       lower_is_better: !!meta.lower_is_better,
     }
   })
@@ -863,19 +894,23 @@ export async function drilldownDeep(arg: AnalyticsDrilldownDeepArg): Promise<Ana
   else if (arg.level === 'category') { groupExpr = "COALESCE(NULLIF(s.category, ''), '未分类')"; labelExpr = groupExpr }
   else { groupExpr = 'm.sku_id'; labelExpr = 's.name' }
 
-  let sql = `SELECT ${groupExpr} AS k, MAX(${labelExpr}) AS lbl,
-                    SUM(m.value) AS v_sum, AVG(m.value) AS v_avg, COUNT(*) AS rc
-               FROM mvp_daily_metric m
-               LEFT JOIN mvp_sku s ON s.id = m.sku_id
-              WHERE m.metric_name = $1 AND m.platform = $2
-                AND m.date BETWEEN $3 AND $4
-                AND m.sku_id <> $5`
+  // per-SKU 行是近7天滚动窗口快照 → 内层先每 SKU 取窗口末日值, 外层再按层聚合
+  // (直接跨日 SUM 会重复计窗, 2026-06-11 审计)
+  let sql = `SELECT ${groupExpr.replace(/m\./g, 't.')} AS k, MAX(${labelExpr.replace(/m\./g, 't.')}) AS lbl,
+                    SUM(t.value) AS v_sum, AVG(t.value) AS v_avg, COUNT(*) AS rc
+               FROM (SELECT DISTINCT ON (m.sku_id) m.sku_id, m.platform, m.value
+                       FROM mvp_daily_metric m
+                      WHERE m.metric_name = $1 AND m.platform = $2
+                        AND m.date BETWEEN $3 AND $4
+                        AND m.sku_id <> $5
+                      ORDER BY m.sku_id, m.date DESC) t
+               LEFT JOIN mvp_sku s ON s.id = t.sku_id`
   const params: unknown[] = [metric, platform, start, end, SHOP_SENTINEL]
   if (arg.parent?.category) {
-    sql += ` AND COALESCE(NULLIF(s.category, ''), '未分类') = $${params.length + 1}`
+    sql += ` WHERE COALESCE(NULLIF(s.category, ''), '未分类') = $${params.length + 1}`
     params.push(arg.parent.category)
   }
-  sql += ` GROUP BY ${groupExpr} ORDER BY v_sum DESC NULLS LAST`
+  sql += ` GROUP BY ${groupExpr.replace(/m\./g, 't.')} ORDER BY v_sum DESC NULLS LAST`
   const r = await pool.query<{ k: string; lbl: string | null; v_sum: string; v_avg: string; rc: string }>(sql, params)
 
   const total = r.rows.reduce((acc, row) => acc + num(row.v_sum), 0)
@@ -916,7 +951,9 @@ export async function funnel(
   let prevVal: number | null = null
   let asOf: string | null = null
   for (const def of stageDefs) {
-    const v = await metricScalar(def.metric, start, end, platform, effFilter, 'sum')
+    // 三级均为罗盘 flow_source_funnel「近7天窗口」快照 — 跨日 SUM 会把重叠窗口
+    // 重复计数 (30天买家显示 18 人的根因, 2026-06-11 审计), 改取窗口末日值
+    const v = await metricScalar(def.metric, start, end, platform, effFilter, 'latest')
     const asOfRow = await getPgPool().query<{ as_of: Date }>(
       `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
       [def.metric, platform],
@@ -940,25 +977,32 @@ export async function rank(arg: AnalyticsRankArg): Promise<AnalyticsRankResult> 
   const topN = arg.top_n && arg.top_n > 0 ? arg.top_n : 20
   const cat = arg.filter?.category
 
-  let sql = `SELECT m.sku_id, MAX(s.name) AS name, SUM(m.value) AS v
-               FROM mvp_daily_metric m
-               LEFT JOIN mvp_sku s ON s.id = m.sku_id
-              WHERE m.metric_name = $1 AND m.platform = $2
-                AND m.date BETWEEN $3 AND $4
-                AND m.sku_id <> $5`
+  // per-SKU 行 (gmv_paid 等) 是罗盘「近7天滚动窗口」快照值 — 跨日 SUM 会把重叠窗口
+  // 重复计数 (单 SKU 虚高数倍, 2026-06-11 审计) → 每 SKU 取窗口内最新一日的值
+  let sql = `SELECT t.sku_id, s.name, t.v
+               FROM (SELECT DISTINCT ON (m.sku_id) m.sku_id, m.value AS v
+                       FROM mvp_daily_metric m
+                      WHERE m.metric_name = $1 AND m.platform = $2
+                        AND m.date BETWEEN $3 AND $4
+                        AND m.sku_id <> $5
+                      ORDER BY m.sku_id, m.date DESC) t
+               LEFT JOIN mvp_sku s ON s.id = t.sku_id`
   const params: unknown[] = [arg.metric_name, platform, start, end, SHOP_SENTINEL]
-  if (cat) { sql += ` AND s.category = $${params.length + 1}`; params.push(cat) }
-  sql += ` GROUP BY m.sku_id ORDER BY v DESC NULLS LAST LIMIT $${params.length + 1}`
+  if (cat) { sql += ` WHERE s.category = $${params.length + 1}`; params.push(cat) }
+  sql += ` ORDER BY t.v DESC NULLS LAST LIMIT $${params.length + 1}`
   params.push(topN)
   const r = await pool.query<{ sku_id: string; name: string | null; v: string }>(sql, params)
 
-  // 总量 (含未进 top 的, 算占比用)
-  let totalSql = `SELECT SUM(m.value) AS v FROM mvp_daily_metric m
-                    LEFT JOIN mvp_sku s ON s.id = m.sku_id
-                   WHERE m.metric_name = $1 AND m.platform = $2
-                     AND m.date BETWEEN $3 AND $4 AND m.sku_id <> $5`
+  // 总量 (含未进 top 的, 算占比用) — 同口径: 每 SKU 末日值再合计
+  let totalSql = `SELECT SUM(t.v) AS v
+                    FROM (SELECT DISTINCT ON (m.sku_id) m.sku_id, m.value AS v
+                            FROM mvp_daily_metric m
+                           WHERE m.metric_name = $1 AND m.platform = $2
+                             AND m.date BETWEEN $3 AND $4 AND m.sku_id <> $5
+                           ORDER BY m.sku_id, m.date DESC) t
+                    LEFT JOIN mvp_sku s ON s.id = t.sku_id`
   const totalParams: unknown[] = [arg.metric_name, platform, start, end, SHOP_SENTINEL]
-  if (cat) { totalSql += ` AND s.category = $${totalParams.length + 1}`; totalParams.push(cat) }
+  if (cat) { totalSql += ` WHERE s.category = $${totalParams.length + 1}`; totalParams.push(cat) }
   const totalRow = await pool.query<{ v: string }>(totalSql, totalParams)
   const total = num(totalRow.rows[0]?.v)
 

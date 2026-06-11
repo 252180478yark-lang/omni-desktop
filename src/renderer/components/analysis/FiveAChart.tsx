@@ -75,7 +75,7 @@ export function FiveAChart() {
           {(data?.a3_cover != null || data?.a3_inflow_rate != null) && (
             <div className="flex items-center gap-4 pt-2 border-t border-dashed border-claude-borderSoft dark:border-claude-borderSoftDark text-[11px]">
               <span className="text-claude-textWeak dark:text-claude-textWeakDark">A3 蓄水:</span>
-              {data?.a3_cover != null && <span className="text-claude-textSoft dark:text-claude-textSoftDark">覆盖率 {fmtMetric(data.a3_cover, '%')}</span>}
+              {data?.a3_cover != null && <span className="text-claude-textSoft dark:text-claude-textSoftDark">覆盖 {fmtMetric(data.a3_cover, '人')}</span>}
               {data?.a3_inflow_rate != null && <span className="text-claude-textSoft dark:text-claude-textSoftDark">流入率 {fmtMetric(data.a3_inflow_rate, '%')}</span>}
             </div>
           )}

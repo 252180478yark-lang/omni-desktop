@@ -65,8 +65,14 @@ export function KpiGrid({ metrics, onPick, activeMetric }: Props) {
 
 function KpiCard({ kpi, active, onClick }: { kpi: MetricKpi; active?: boolean; onClick?: () => void }) {
   const pctText = fmtPercentile(kpi.percentile)
-  // 分位条宽度 (没分位时不显)
-  const pctWidth = kpi.percentile != null ? Math.max(2, Math.min(100, kpi.percentile * 100)) : null
+  // 分位条宽度 (没分位/越界时不显 — benchmark.percentile 列实测含"排名变动"负值)
+  const pctValid = kpi.percentile != null && kpi.percentile >= 0 && kpi.percentile <= 1
+  const pctWidth = pctValid ? Math.max(2, Math.min(100, kpi.percentile! * 100)) : null
+  // sum 型指标: benchmark 是逐日同行均值, 与窗口累计不可比 → 双方都换算成"日均"再并排
+  const isSum = kpi.agg === 'sum'
+  const ownDaily = isSum && kpi.value != null && (kpi.covered_days ?? 0) > 0
+    ? kpi.value / kpi.covered_days!
+    : null
   return (
     <button
       type="button"
@@ -104,12 +110,18 @@ function KpiCard({ kpi, active, onClick }: { kpi: MetricKpi; active?: boolean; o
           </div>
           <div className="mt-0.5 text-[10px] text-claude-textWeak dark:text-claude-textWeakDark">
             {pctText}
-            {kpi.industry_avg != null && <span> · 同行均 {fmtMetric(kpi.industry_avg, kpi.unit)}</span>}
+            {kpi.industry_avg != null && (
+              isSum
+                ? <span> · 同行日均 {fmtMetric(kpi.industry_avg, kpi.unit)}{ownDaily != null && <> · 自家日均 {fmtMetric(ownDaily, kpi.unit)}</>}</span>
+                : <span> · 同行均 {fmtMetric(kpi.industry_avg, kpi.unit)}</span>
+            )}
           </div>
         </div>
       ) : kpi.industry_avg != null ? (
         <div className="mt-2 text-[10px] text-claude-textWeak dark:text-claude-textWeakDark">
-          同行均 {fmtMetric(kpi.industry_avg, kpi.unit)}
+          {isSum
+            ? <>同行日均 {fmtMetric(kpi.industry_avg, kpi.unit)}{ownDaily != null && <> · 自家日均 {fmtMetric(ownDaily, kpi.unit)}</>}</>
+            : <>同行均 {fmtMetric(kpi.industry_avg, kpi.unit)}</>}
         </div>
       ) : null}
     </button>

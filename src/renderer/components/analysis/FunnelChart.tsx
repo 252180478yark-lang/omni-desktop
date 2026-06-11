@@ -28,7 +28,7 @@ export function FunnelChart() {
   const maxVal = Math.max(1, ...stages.map((s) => s.value ?? 0))
 
   return (
-    <ChartCard title="转化漏斗" subtitle="曝光 → 点击 → 支付" asOf={asOf}>
+    <ChartCard title="转化漏斗 (近7天)" subtitle="曝光 → 点击 → 支付 · 罗盘流量来源近7天窗口快照" asOf={asOf}>
       {loading && stages.length === 0 ? (
         <div className="h-40 flex items-center justify-center text-xs text-claude-textWeak dark:text-claude-textWeakDark">加载中...</div>
       ) : stages.every((s) => s.value == null) ? (

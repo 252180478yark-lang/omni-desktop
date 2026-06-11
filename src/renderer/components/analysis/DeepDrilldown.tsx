@@ -12,11 +12,10 @@ import { ChartCard } from './ChartCard'
 import { fmtMetric } from '@/lib/metric-format'
 import { cn } from '@/lib/cn'
 
+// 只留 SKU 级真有落库行的指标 (click/show/buyer 的 SKU 级零落库, 选了恒空 —
+// 2026-06-11 审计; 等 scout 扩展 per-SKU 抽取后再加回)
 const DRILL_METRICS = [
-  { m: 'gmv_paid', label: '支付金额' },
-  { m: 'product_click_uv', label: '点击人数' },
-  { m: 'product_show_uv', label: '曝光人数' },
-  { m: 'buyer_count', label: '买家数' },
+  { m: 'gmv_paid', label: '支付金额(近7天)' },
 ]
 
 interface NodeState {
@@ -97,7 +96,7 @@ export function DeepDrilldown() {
   )
 
   return (
-    <ChartCard title="下钻分析" subtitle="平台 → 品类 → SKU" asOf={asOf} headerRight={right}>
+    <ChartCard title="下钻分析" subtitle="平台 → 品类 → SKU · 近7天滚动口径(窗口内最新值)" asOf={asOf} headerRight={right}>
       {loading && roots.length === 0 ? (
         <div className="h-32 flex items-center justify-center text-xs text-claude-textWeak dark:text-claude-textWeakDark">加载中...</div>
       ) : roots.length === 0 ? (

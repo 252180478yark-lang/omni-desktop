@@ -51,8 +51,14 @@ export function EconOverviewTable() {
     return ms.length ? ms.reduce((s, m) => s + m, 0) / ms.length : null
   }, [result])
 
+  const priceAge = (() => {
+    if (!result?.price_as_of) return ''
+    const ms = Date.now() - new Date(result.price_as_of).getTime()
+    const stale = ms > 48 * 3600_000 ? '（陈旧，重登抖店刷新）' : ''
+    return ` · 售价更新于 ${result.price_as_of.slice(0, 10)}${stale}`
+  })()
   const subtitle = result?.ok
-    ? `${result.rows.length} SKU · 平均毛利率 ${fmtRatePct(avgMargin)} · 抖音扣点 ${fmtRatePct(result.fee_rate)}（${result.fee_rate_source === 'channel_fees' ? 'channel_fees' : '兜底默认'}）`
+    ? `${result.rows.length} SKU · 平均毛利率 ${fmtRatePct(avgMargin)} · 抖音扣点 ${fmtRatePct(result.fee_rate)}（${result.fee_rate_source === 'channel_fees' ? 'channel_fees' : '兜底默认'}）${priceAge}`
     : undefined
 
   const onExport = () => {
@@ -123,6 +129,11 @@ export function EconOverviewTable() {
                       {!r.has_own_costs && (
                         <span className="shrink-0 px-1 py-px text-[9px] rounded bg-claude-warning/15 text-claude-warning" title="没有自有成本行（只有共享兜底），经济字段无法计算——用 record_cost 录入">
                           缺成本
+                        </span>
+                      )}
+                      {(r.price_min == null || r.price_min <= 0) && (
+                        <span className="shrink-0 px-1 py-px text-[9px] rounded bg-claude-warning/15 text-claude-warning" title="抖店抓价失败把售价写成了 0，经济字段无法计算——重登抖店后会自动恢复">
+                          无售价
                         </span>
                       )}
                     </span>

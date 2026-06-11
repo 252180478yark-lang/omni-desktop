@@ -69,7 +69,7 @@ export function OperatorPanel() {
         <>
           <PriceBandChart />
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <TrendChart metric="customer_price" title="客单价趋势" />
+            <TrendChart metric="per_customer_price" title="客单价趋势" />
             <TrendChart metric="gmv_share_best_selling" title="爆款 GMV 占比" />
           </div>
         </>

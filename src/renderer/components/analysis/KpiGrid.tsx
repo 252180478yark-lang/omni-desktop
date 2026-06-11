@@ -93,7 +93,7 @@ function KpiCard({ kpi, active, onClick }: { kpi: MetricKpi; active?: boolean; o
       <div className="mt-1 text-xl font-semibold text-claude-text dark:text-claude-textDark tabular-nums">
         {fmtMetric(kpi.value, kpi.unit)}
       </div>
-      {/* 环比 / 同比 */}
+      {/* 环比 / 同比 + 覆盖天数 (sum 型窗口有历史缺口时数值会偏低, 黄字提醒) */}
       <div className="mt-1 flex items-center gap-2.5 text-[11px]">
         <span className={cn('inline-flex items-center gap-0.5', deltaColor(kpi.mom_pct, kpi.lower_is_better))} title="环比上一周期">
           环 {deltaArrow(kpi.mom_pct)} {fmtPct(kpi.mom_pct)}
@@ -101,6 +101,14 @@ function KpiCard({ kpi, active, onClick }: { kpi: MetricKpi; active?: boolean; o
         <span className={cn('inline-flex items-center gap-0.5', deltaColor(kpi.yoy_pct, kpi.lower_is_better))} title="同比去年同期">
           同 {deltaArrow(kpi.yoy_pct)} {fmtPct(kpi.yoy_pct)}
         </span>
+        {isSum && kpi.covered_days != null && (
+          <span
+            className="text-[10px] text-claude-warning"
+            title="窗口内实际有数据的天数。不足窗口长度说明历史有缺口（如罗盘只允许回看约14天，早期未抓到的日子补不回来），累计值会偏低。"
+          >
+            覆盖 {kpi.covered_days} 天
+          </span>
+        )}
       </div>
       {/* 同行分位条 */}
       {pctWidth != null ? (

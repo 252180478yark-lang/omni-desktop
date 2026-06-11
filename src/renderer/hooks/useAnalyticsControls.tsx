@@ -15,8 +15,11 @@ interface AnalyticsControlsValue {
   filter: AnalyticsFilter
   // 合成 query 入参 (range+filter), 给取数 IPC 直接传
   queryArg: AnalyticsQueryArg
-  // 给 useEffect 依赖用的稳定 key (range+filter 任一变就变)
+  // 给 useEffect 依赖用的稳定 key (range+filter+refreshNonce 任一变就变)
   depKey: string
+  // 手动刷新: bumpRefresh() 让 nonce +1 → depKey 变 → 所有订阅图 refetch
+  refreshNonce: number
+  bumpRefresh: () => void
   setPreset: (p: AnalyticsRangePreset) => void
   setCustomRange: (start: string, end: string) => void
   setFilter: (patch: Partial<AnalyticsFilter>) => void
@@ -31,6 +34,8 @@ export function AnalyticsControlsProvider({ children }: { children: ReactNode })
   const [range, setRange] = useState<AnalyticsRange>({ preset: '30d' })
   const [filter, setFilterState] = useState<AnalyticsFilter>({ platform: 'douyin' })
   const [dimensions, setDimensions] = useState<AnalyticsDimensionsResult | null>(null)
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const bumpRefresh = useCallback(() => setRefreshNonce((n) => n + 1), [])
 
   const setPreset = useCallback((p: AnalyticsRangePreset) => {
     setRange((prev) => (p === 'custom' ? { ...prev, preset: 'custom' } : { preset: p }))
@@ -54,13 +59,14 @@ export function AnalyticsControlsProvider({ children }: { children: ReactNode })
 
   const value = useMemo<AnalyticsControlsValue>(() => {
     const queryArg: AnalyticsQueryArg = { range, filter }
-    const depKey = JSON.stringify({ range, filter })
+    const depKey = JSON.stringify({ range, filter, refreshNonce })
     return {
       range, filter, queryArg, depKey,
+      refreshNonce, bumpRefresh,
       setPreset, setCustomRange, setFilter, resetFilter,
       dimensions, setDimensions,
     }
-  }, [range, filter, dimensions, setPreset, setCustomRange, setFilter, resetFilter])
+  }, [range, filter, refreshNonce, bumpRefresh, dimensions, setPreset, setCustomRange, setFilter, resetFilter])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

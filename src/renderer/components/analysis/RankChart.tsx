@@ -10,6 +10,7 @@ import type { RankRow } from '@shared/types'
 import { useAnalyticsControls } from '@/hooks/useAnalyticsControls'
 import { ChartCard } from './ChartCard'
 import { fmtMetric, SERIES_COLORS } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const RANK_METRICS = [
   { m: 'gmv_paid', label: '支付金额', unit: '元' },
@@ -99,7 +100,7 @@ export function RankChart() {
               <XAxis type="number" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" tickFormatter={(v: number) => fmtMetric(v, unit)} />
               <YAxis type="category" dataKey="name" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" width={88} />
               <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 formatter={(v) => [fmtMetric(v as number, unit), '']}
                 labelFormatter={(_l, payload) => (payload?.[0]?.payload?.full as string) || ''}
               />

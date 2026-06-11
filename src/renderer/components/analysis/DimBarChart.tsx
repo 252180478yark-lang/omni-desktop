@@ -12,6 +12,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 import { useAnalyticsControls } from '@/hooks/useAnalyticsControls'
 
 const num = (v: unknown): number => {
@@ -116,7 +117,7 @@ export function DimBarChart({
               <XAxis type="number" hide tick={{ fontSize: 10 }} />
               <YAxis type="category" dataKey="short" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" width={86} interval={0} />
               <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 formatter={(v) => [fmtVal(v as number, valueKind), valueLabelOf(valueKind)]}
                 labelFormatter={(_l, p) => (p?.[0]?.payload?.name as string) || ''}
               />

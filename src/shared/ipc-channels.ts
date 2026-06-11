@@ -79,3 +79,14 @@ export const IPC_ANALYTICS_AI_ANALYSIS = 'analytics:aiAnalysis'     // AI 综合
 export const IPC_ANALYTICS_NL_QUERY = 'analytics:nlQuery'           // 自然语言问数 (KE REST)
 export const IPC_ANALYTICS_DIM = 'analytics:dim'                    // 通用维表读取 (BI 2.0 14 张维表白名单)
 export const IPC_ANALYTICS_CONTENT_PRODUCTION = 'analytics:contentProduction'  // 内容效果/出片产能 (读 pipeline schema)
+
+// === 经济账（BI 第 4 面，2026-06-11） ===
+// 取数走 pg 直查 accounting schema (economics-queries.ts), 员工口径 (visibility
+// public+shared 硬编码), 真实成本只走聊天 MCP tool. 全 fail-open.
+export const IPC_ANALYTICS_ECON_OVERVIEW = 'analytics:econOverview'                    // 经济总览 (每 SKU 一行经济卡)
+export const IPC_ANALYTICS_ECON_BARCODES = 'analytics:econBarcodes'                    // 工厂单品 (条码) 清单
+export const IPC_ANALYTICS_ECON_CHANNEL_COMPARE = 'analytics:econChannelCompare'       // 渠道对比 (tmall/jd + 抖音参考)
+export const IPC_ANALYTICS_ECON_COMPOSITION = 'analytics:econComposition'              // 成本构成 (渠道 components / 抖音 cost_items)
+export const IPC_ANALYTICS_ECON_LOGISTICS_QUOTE = 'analytics:econLogisticsQuote'       // 物流报价测算 (重量+目的省→档位价)
+export const IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES = 'analytics:econLogisticsProvinces' // 物流目的省清单 (UI 下拉)
+export const IPC_ANALYTICS_ECON_PROFIT_RANK = 'analytics:econProfitRank'               // 毛利×销售联动估算排行

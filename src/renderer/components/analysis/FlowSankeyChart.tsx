@@ -17,6 +17,7 @@ import { Sankey, Tooltip, ResponsiveContainer, Layer, Rectangle } from 'recharts
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
 
 const num = (v: unknown): number => {
@@ -175,7 +176,7 @@ export function FlowSankeyChart() {
                 margin={{ top: 12, bottom: 12, left: 8, right: 140 }}
               >
                 <Tooltip
-                  contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                  contentStyle={chartTooltipStyle()}
                   formatter={(v) => [
                     effMode === 'overall' ? '¥' + fmtNum(v as number) : fmtNum(v as number) + ' 人',
                     effMode === 'overall' ? '支付金额' : '支付人数',

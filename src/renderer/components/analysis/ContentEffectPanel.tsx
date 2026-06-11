@@ -14,6 +14,7 @@ import { AlertTriangle, Film } from 'lucide-react'
 import type { AnalyticsContentProductionResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
 
 export function ContentEffectPanel() {
@@ -83,7 +84,7 @@ export function ContentEffectPanel() {
                 <BarChart data={data.timeline.map((p) => ({ name: p.week.slice(5), value: p.count }))} margin={{ top: 8, right: 12, bottom: 4, left: 4 }}>
                   <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" />
                   <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" width={28} />
-                  <Tooltip contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#fff', color: '#2c2c2c' }} formatter={(v) => [`${v} 个`, '素材']} />
+                  <Tooltip contentStyle={chartTooltipStyle()} formatter={(v) => [`${v} 个`, '素材']} />
                   <Bar dataKey="value" fill={SERIES_COLORS[2]} radius={[4, 4, 0, 0]} isAnimationActive={false}>
                     <LabelList dataKey="value" position="top" style={{ fontSize: 10, fill: '#7a7a7a' }} />
                   </Bar>
@@ -134,7 +135,7 @@ function BarBlock({ data, height, horizontal }: {
           <BarChart data={data} layout="vertical" margin={{ top: 2, right: 40, bottom: 2, left: 2 }}>
             <XAxis type="number" hide />
             <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: '#7a7a7a' }} stroke="#d8d4cc" width={72} />
-            <Tooltip contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#fff', color: '#2c2c2c' }}
+            <Tooltip contentStyle={chartTooltipStyle()}
               formatter={(v, _n, p) => [`${v} 个${p?.payload?.sub != null ? ` · ${p.payload.sub} 采纳` : ''}`, '']} />
             <Bar dataKey="value" radius={[0, 4, 4, 0]} isAnimationActive={false}>
               {data.map((_d, i) => <Cell key={i} fill={SERIES_COLORS[i % SERIES_COLORS.length]} />)}
@@ -151,7 +152,7 @@ function BarBlock({ data, height, horizontal }: {
         <BarChart data={data} margin={{ top: 8, right: 12, bottom: 4, left: 4 }}>
           <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" />
           <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" width={32} tickFormatter={(v: number) => fmtNum(v)} />
-          <Tooltip contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#fff', color: '#2c2c2c' }} formatter={(v) => [`${v} 个`, '']} />
+          <Tooltip contentStyle={chartTooltipStyle()} formatter={(v) => [`${v} 个`, '']} />
           <Bar dataKey="value" radius={[4, 4, 0, 0]} isAnimationActive={false}>
             {data.map((_d, i) => <Cell key={i} fill={SERIES_COLORS[i % SERIES_COLORS.length]} />)}
             <LabelList dataKey="value" position="top" style={{ fontSize: 10, fill: '#7a7a7a' }} />

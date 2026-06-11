@@ -35,7 +35,7 @@ export interface ClaudeStreamChunk {
 export interface ChatMessage {
   id: string
   session_id: string
-  role: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'human_gate' | 'system'
+  role: 'user' | 'assistant' | 'tool_call' | 'tool_result' | 'human_gate' | 'system' | 'run_review'
   // role='user' | 'assistant' 时
   text?: string
   // role='tool_call' 时
@@ -53,6 +53,10 @@ export interface ChatMessage {
   gate_short_id?: string
   gate_summary?: string
   gate_decision?: 'pending' | 'approved' | 'rejected'
+  // role='run_review' 时 (task_done 后合成的"这轮结果怎么样"卡; 只活在本次会话内存, history 重放不含)
+  review_decision?: 'continue' | 'finish' | 'regen'
+  // 被评分的 assistant 消息 id (rateMessage 的 message_id 用它)
+  review_target_id?: string
   created_at: string
 }
 
@@ -485,7 +489,7 @@ export interface AppSettings {
   orchToken: string | null
   // === 新对话默认 cwd: claude code 在哪个目录跑 ===
   // 老板设计是 "claude code 当大脑 + skills 当工具", 默认必须落在 omni 项目根
-  // 才能调到 .claude/skills/ 下 7 个业务 skill (cost-luru/sku-pipeline 等);
+  // 才能调到 .claude/skills/ 下 11 个业务 skill (cost-luru/sku-pipeline 等);
   // 用户级 ~/.claude/skills/ 55 个 + plugin skills 跟 cwd 无关永远可用.
   // createSession 不传 project_dir 时 fallback 用这个.
   defaultProjectDir: string
@@ -778,5 +782,171 @@ export interface AnalyticsContentProductionResult {
     matrix_runs: number; audience_runs: number; scripts: number; assets: number
     assets_adopted: number; assets_with_metrics: number
   }
+  error?: string
+}
+
+// ============================================================================
+// 经济账（BI 第 4 面，2026-06-11）
+// ============================================================================
+//
+// 取数层 economics-queries.ts (pg 直查 accounting schema). 铁律: 桌面只看员工
+// 口径 (cost_items/product_price_list 硬编码 visibility IN public+shared)，
+// 老板真实成本 (visibility='real') 只走聊天 MCP tool, 桌面不碰 passphrase.
+// 算账口径镜像 KE _margin_core: 仅 product+logistics 计成本 (partner_quote 排除),
+// 每件成本 = unit_cost/quantity_per_unit, 共享行 (sku_id IS NULL) 对每 SKU 生效.
+
+// --- 经济总览: 每个 active SKU 一行经济卡 (抖音口径, sale=price_min, qty=1) ---
+export interface EconOverviewRow {
+  sku_id: string
+  sku_name: string | null
+  price_min: number | null
+  price_max: number | null
+  unit_cost_total: number | null     // Σ(unit_cost/quantity_per_unit); 缺自有成本行时 null (不伪装 0)
+  shared_cost_total: number | null   // 共享行 (sku_id IS NULL) 小计
+  cost_item_count: number            // 计入的成本行数 (own + shared)
+  has_own_costs: boolean             // 有自有成本行; false = 仅共享兜底, 经济字段全 null, UI 标「缺成本」
+  has_components: boolean            // sku_components 有配方行 (能反查工厂条码)
+  channel_fee: number | null         // sale * fee_rate
+  net_profit: number | null          // sale - cost - fee
+  margin_pct: number | null          // net/sale; sale<=0 或缺数 → null
+  breakeven_price: number | null     // cost/(1-rate)
+  breakeven_roas: number | null      // margin>0 ? 1/margin : null
+}
+export interface EconOverviewResult {
+  ok: boolean
+  rows: EconOverviewRow[]            // margin_pct DESC NULLS LAST
+  fee_rate: number                   // 抖音扣点 (查不到兜底 0.05)
+  fee_rate_source: 'channel_fees' | 'default'
+  as_of: string | null
+  error?: string
+}
+
+// --- 工厂单品 (条码) 清单: 渠道对比选择器数据源 ---
+export interface EconBarcodeRow {
+  barcode: string
+  product_name: string
+  grade: string | null
+  spec: string | null
+  unit_price: number | null          // 工厂出厂价
+  vendor: string
+  channels: string[]                 // channel_product_costs 里有数据的渠道 (tmall/jd_self/jd_pop)
+  has_weight: boolean                // product_weight_list 有可用 bottle_weight_g 行
+  sku_ids: string[]                  // sku_components 反查挂这个条码的 mvp_sku
+}
+export interface EconBarcodesResult {
+  ok: boolean
+  rows: EconBarcodeRow[]
+  error?: string
+}
+
+// --- 渠道对比: 某条码在 tmall/jd_self/jd_pop 的价格账 + 抖音参考 ---
+// jd_self 是毛保供货制、jd_pop 大多无 breakeven/actual —— 缺数据字段返 null,
+// UI 显示"数据不全", 不兜底编数.
+export interface EconChannelCompareArg { barcode: string }
+export interface EconChannelCostRow {
+  channel: string
+  qty: number | null
+  factory_price: number | null
+  breakeven_price: number | null
+  actual_price: number | null
+  daily_price: number | null         // components->>'日常'
+  promo_price: number | null         // components->>'大促'
+  activity_price: number | null      // components->>'活动'
+  profit: number | null              // components->>'利润'
+  profit_rate: number | null         // components->>'利润率'
+  gross_guarantee: number | null     // components->>'毛保'
+  promo_fee: number | null           // components->>'推广费'
+}
+export interface EconDouyinRef {
+  sku_id: string
+  sku_name: string | null
+  price_min: number | null
+  unit_cost_total: number | null
+  margin_pct: number | null
+}
+export interface EconChannelCompareResult {
+  ok: boolean
+  barcode: string
+  rows: EconChannelCostRow[]
+  // product_price_list 该条码行 (员工口径)
+  price_list: { unit_price: number | null; case_price: number | null; pack_size: number | null; spec: string | null } | null
+  // 抖音参考: sku_components 反查挂这个条码的 SKU, econOverview 同口径
+  douyin_refs: EconDouyinRef[]
+  error?: string
+}
+
+// --- 成本构成: barcode → 渠道 components 展开分类; sku_id → 抖音 cost_items 明细 ---
+export interface EconCompositionArg { barcode?: string; sku_id?: string }
+export interface EconChannelComponentRow {
+  channel: string
+  qty: number | null
+  key: string
+  value: number | null
+}
+export interface EconCompositionChannelSection {
+  amounts: EconChannelComponentRow[]   // 金额段 (快递费/税额/发货成本/利润/毛保...)
+  rates: EconChannelComponentRow[]     // 费率段 (税点/服务费率/利润率...)
+  prices: EconChannelComponentRow[]    // 价格段 (日常/活动/大促/100ml价)
+  other: EconChannelComponentRow[]     // 白名单外 key
+}
+export interface EconDouyinCostRow {
+  category: string
+  item_name: string
+  unit_cost_each: number | null        // unit_cost / quantity_per_unit
+  is_shared: boolean                   // sku_id IS NULL 共享行
+}
+export interface EconCompositionResult {
+  ok: boolean
+  barcode?: string
+  sku_id?: string
+  channel_sections?: EconCompositionChannelSection   // barcode 给定时返
+  douyin_items?: EconDouyinCostRow[]                 // sku_id 给定时返
+  error?: string
+}
+
+// --- 物流报价测算: 重量 (显式/配方/单条码) + 目的省 → 档位价 ---
+export interface EconLogisticsQuoteArg {
+  sku_id?: string
+  barcode?: string
+  weight_kg?: number                   // 显式重量优先
+  dest_province: string
+  qty?: number                         // barcode 路件数, 默认 1
+}
+export interface EconLogisticsQuoteResult {
+  ok: boolean
+  weight_kg: number | null
+  weight_source: 'explicit' | 'sku_components' | 'barcode' | null
+  dest_province: string
+  price: number | null
+  tier: { from: number; to: number | null } | null
+  extra_per_kg: number | null          // >3KG 时的续重单价 (per_kg_extra 行)
+  formula_note?: string                // >3KG 进位口径未确认提示
+  missing_weights: string[]            // 缺重量的组件条码
+  carrier: string | null
+  error?: string
+}
+
+// --- 物流目的省清单 (UI 下拉; 省名有非标值, 原样返回不归一化) ---
+export interface EconLogisticsProvincesResult {
+  ok: boolean
+  provinces: string[]
+  origins: string[]
+  carriers: string[]
+  error?: string
+}
+
+// --- 毛利×销售联动 (估算): 窗口 GMV × 单件毛利率 → 估算毛利排行 ---
+export interface EconProfitRankRow {
+  sku_id: string
+  sku_name: string | null
+  gmv: number                          // 窗口内 gmv_paid 合计 (元)
+  margin_pct: number | null
+  est_gross_profit: number | null      // gmv * margin_pct
+}
+export interface EconProfitRankResult {
+  ok: boolean
+  rows: EconProfitRankRow[]            // est_gross_profit DESC NULLS LAST
+  estimate_note: string
+  as_of: string | null
   error?: string
 }

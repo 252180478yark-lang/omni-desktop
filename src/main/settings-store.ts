@@ -13,7 +13,7 @@ const defaults: AppSettings = {
   username: 'Boss',
   orchPort: 7777,
   orchToken: null,
-  // claude code 必须在 omni 项目目录跑才能拿到 .claude/skills/ 下 7 个业务 skill
+  // claude code 必须在 omni 项目目录跑才能拿到 .claude/skills/ 下 11 个业务 skill
   defaultProjectDir: 'E:\\agent\\omni',
   // 思考预算: 默认 0(关)。实测 Opus 4.8 headless 返回的 thinking 是加密的(明文为空只 signature),
   // 客户端看不到思维链原文 → 开了也白花 token。想让模型多想提质量(看不到过程)可设 >0。映射 MAX_THINKING_TOKENS。

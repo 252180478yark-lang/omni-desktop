@@ -11,6 +11,11 @@
 //   - mcp.improvement_proposals(mode='analysis' 是另一 agent 写的分析侧提议)
 //
 // fail-open 哲学: 查不到返空数组 / 空序列, 不抛 (handler 层再兜一层 try/catch).
+//
+// 2026-06-11 变更: kpiSnapshot 由"逐 metric 串行 metricScalar"改为批量 SQL (sum/avg
+// 三窗各 1 条 + latest 三窗各 1 条 + as_of/benchmark 各 1 条, 26 KPI 100+ 次 → ~8 次),
+// 输出契约 (AnalyticsKpiSnapshotResult/MetricKpi) 一字不改; resolveRange 导出给
+// economics-queries.ts 复用.
 
 import { getPgPool } from './pg-client'
 import type {
@@ -424,7 +429,7 @@ function ymd(d: Date): string {
   const dd = String(d.getUTCDate()).padStart(2, '0')
   return `${y}-${m}-${dd}`
 }
-function resolveRange(range: AnalyticsRange): { start: string; end: string; days: number } {
+export function resolveRange(range: AnalyticsRange): { start: string; end: string; days: number } {
   const today = new Date()
   const todayStr = ymd(today)
   if (range.preset === 'custom' && range.start && range.end) {
@@ -571,10 +576,19 @@ async function benchmarkOf(
 /**
  * D2) 单值卡 (KPI snapshot): 每个 metric 当前窗口值 + 环比 + 同比 + 同行分位.
  *     全店口径默认 sku_id='_SHOP_'; filter.sku_id 时单 SKU; category 时品类汇总.
+ *
+ *     批量化 (2026-06-11): 原版逐 metric 串行 metricScalar (26 KPI ≈ 100+ 次 SQL),
+ *     改为 sum/avg 型三窗各 1 条 (metric_name = ANY + GROUP BY)、latest 型三窗各
+ *     1 条 (JOIN 各 metric 窗口末日再 SUM 当日)、as_of 1 条、benchmark 1 条
+ *     (DISTINCT ON 取各 metric 截至 end 最新行). 输出契约与原版完全一致:
+ *     - METRIC_META 驱动 agg 选择 / _SHOP_ 强制 / benchmark 仅全店口径
+ *     - latest 末日子查询只带 sku 过滤不带 category (原 metricScalar 同口径)
+ *     - 无数据 metric 值为 0 (镜像原版 COALESCE(...,0) 行为), 不返 null
  */
 export async function kpiSnapshot(
   metrics: string[], range: AnalyticsRange, filter: AnalyticsFilter | undefined,
 ): Promise<AnalyticsKpiSnapshotResult> {
+  const pool = getPgPool()
   const platform = filter?.platform || 'douyin'
   const { start, end, days } = resolveRange(range)
   const prev = prevWindow(start, days)
@@ -582,36 +596,136 @@ export async function kpiSnapshot(
   // 全店口径: filter 没指定 sku/category 时, 默认查 _SHOP_ 哨兵行
   const effFilter: AnalyticsFilter = { ...filter, platform }
   if (!effFilter.sku_id && !effFilter.category) effFilter.sku_id = SHOP_SENTINEL
+  const skuId = effFilter.sku_id
+  const cat = effFilter.category
 
-  const kpis: MetricKpi[] = []
-  for (const metric of metrics) {
-    const meta = metaOf(metric)
-    const [value, prevValue, yoyValue] = await Promise.all([
-      metricScalar(metric, start, end, platform, effFilter, meta.agg),
-      metricScalar(metric, prev.start, prev.end, platform, effFilter, meta.agg),
-      metricScalar(metric, yoy.start, yoy.end, platform, effFilter, meta.agg),
-    ])
-    // as_of: 该 metric 全局最新日
-    const asOfRow = await getPgPool().query<{ as_of: Date }>(
-      `SELECT MAX(date) AS as_of FROM mvp_daily_metric WHERE metric_name = $1 AND platform = $2`,
-      [metric, platform],
+  if (metrics.length === 0) return { ok: true, kpis: [] }
+
+  const sumAvgMetrics = metrics.filter((m) => metaOf(m).agg !== 'latest')
+  const latestMetrics = metrics.filter((m) => metaOf(m).agg === 'latest')
+
+  // sum/avg 型一窗一条: SUM + AVG 同查, 各 metric 各取所需
+  const sumAvgWindow = async (s: string, e: string): Promise<Map<string, { s: number; a: number }>> => {
+    const map = new Map<string, { s: number; a: number }>()
+    if (sumAvgMetrics.length === 0) return map
+    const join = cat && !skuId ? 'JOIN mvp_sku sk ON sk.id = m.sku_id' : ''
+    let sql = `SELECT m.metric_name, COALESCE(SUM(m.value), 0) AS s, COALESCE(AVG(m.value), 0) AS a
+                 FROM mvp_daily_metric m
+                 ${join}
+                WHERE m.metric_name = ANY($1) AND m.platform = $2
+                  AND m.date BETWEEN $3 AND $4`
+    const params: unknown[] = [sumAvgMetrics, platform, s, e]
+    if (skuId) { sql += ` AND m.sku_id = $${params.length + 1}`; params.push(skuId) }
+    else if (cat) { sql += ` AND sk.category = $${params.length + 1}`; params.push(cat) }
+    sql += ' GROUP BY m.metric_name'
+    const r = await pool.query<{ metric_name: string; s: string; a: string }>(sql, params)
+    for (const row of r.rows) map.set(row.metric_name, { s: num(row.s), a: num(row.a) })
+    return map
+  }
+
+  // latest 型一窗一条: 子查询取各 metric 窗口末日 (只带 sku 过滤, 不带 category —— 原
+  // metricScalar 同口径), 外层 SUM 当日值 (跨 sku 时求和, 单 sku 就那一行)
+  const latestWindow = async (s: string, e: string): Promise<Map<string, number>> => {
+    const map = new Map<string, number>()
+    if (latestMetrics.length === 0) return map
+    const join = cat && !skuId ? 'JOIN mvp_sku sk ON sk.id = m.sku_id' : ''
+    const params: unknown[] = [latestMetrics, platform, s, e]
+    const skuRef = skuId ? `$${params.length + 1}` : ''
+    let sql = `SELECT m.metric_name, COALESCE(SUM(m.value), 0) AS v
+                 FROM mvp_daily_metric m
+                 JOIN (SELECT metric_name, MAX(date) AS d
+                         FROM mvp_daily_metric
+                        WHERE metric_name = ANY($1) AND platform = $2
+                          AND date BETWEEN $3 AND $4
+                          ${skuId ? `AND sku_id = ${skuRef}` : ''}
+                        GROUP BY metric_name) ld
+                   ON ld.metric_name = m.metric_name AND ld.d = m.date
+                 ${join}
+                WHERE m.platform = $2`
+    if (skuId) { sql += ` AND m.sku_id = ${skuRef}`; params.push(skuId) }
+    else if (cat) { sql += ` AND sk.category = $${params.length + 1}`; params.push(cat) }
+    sql += ' GROUP BY m.metric_name'
+    const r = await pool.query<{ metric_name: string; v: string }>(sql, params)
+    for (const row of r.rows) map.set(row.metric_name, num(row.v))
+    return map
+  }
+
+  // as_of 合一条: 各 metric 全局最新日
+  const asOfAll = async (): Promise<Map<string, string | null>> => {
+    const r = await pool.query<{ metric_name: string; as_of: Date }>(
+      `SELECT metric_name, MAX(date) AS as_of FROM mvp_daily_metric
+        WHERE metric_name = ANY($1) AND platform = $2
+        GROUP BY metric_name`,
+      [metrics, platform],
     )
-    const asOf = iso(asOfRow.rows[0]?.as_of)
-    // 同行标杆只在全店口径下取 (单 SKU 没意义)
-    const bm = effFilter.sku_id === SHOP_SENTINEL
-      ? await benchmarkOf(metric, end)
-      : { avg: null, top: null, pct: null, rank: null }
-    const pct = (a: number | null, b: number | null): number | null => {
-      if (a == null || b == null || b === 0) return null
-      return (a - b) / Math.abs(b)
+    const map = new Map<string, string | null>()
+    for (const row of r.rows) map.set(row.metric_name, iso(row.as_of))
+    return map
+  }
+
+  // benchmark 合一条: 各 metric 截至 end 的最新一行 (仅全店口径取)
+  const bmAll = async (): Promise<Map<string, { avg: number | null; top: number | null; pct: number | null; rank: number | null }>> => {
+    const map = new Map<string, { avg: number | null; top: number | null; pct: number | null; rank: number | null }>()
+    if (skuId !== SHOP_SENTINEL) return map
+    const r = await pool.query<{
+      metric_name: string; industry_avg: string | null; industry_top: string | null
+      percentile: string | null; industry_rank: number | null
+    }>(
+      `SELECT DISTINCT ON (metric_name)
+              metric_name, industry_avg, industry_top, percentile, industry_rank
+         FROM mvp_industry_benchmark
+        WHERE metric_name = ANY($1) AND date <= $2
+        ORDER BY metric_name, date DESC`,
+      [metrics, end],
+    )
+    for (const row of r.rows) {
+      map.set(row.metric_name, {
+        avg: numOrNull(row.industry_avg),
+        top: numOrNull(row.industry_top),
+        pct: numOrNull(row.percentile),
+        rank: row.industry_rank ?? null,
+      })
     }
-    kpis.push({
+    return map
+  }
+
+  const [curSA, prevSA, yoySA, curL, prevL, yoyL, asOfMap, bmMap] = await Promise.all([
+    sumAvgWindow(start, end),
+    sumAvgWindow(prev.start, prev.end),
+    sumAvgWindow(yoy.start, yoy.end),
+    latestWindow(start, end),
+    latestWindow(prev.start, prev.end),
+    latestWindow(yoy.start, yoy.end),
+    asOfAll(),
+    bmAll(),
+  ])
+
+  const pct = (a: number | null, b: number | null): number | null => {
+    if (a == null || b == null || b === 0) return null
+    return (a - b) / Math.abs(b)
+  }
+  // 无数据 metric 值取 0 (镜像原 metricScalar 的 COALESCE(...,0): 聚合无 GROUP BY
+  // 永远返一行 0, 这里 GROUP BY 后缺行补 0 保持契约一致)
+  const pick = (metric: string, agg: 'sum' | 'latest' | 'avg', sa: Map<string, { s: number; a: number }>, l: Map<string, number>): number => {
+    if (agg === 'latest') return l.get(metric) ?? 0
+    const row = sa.get(metric)
+    if (!row) return 0
+    return agg === 'sum' ? row.s : row.a
+  }
+
+  const kpis: MetricKpi[] = metrics.map((metric) => {
+    const meta = metaOf(metric)
+    const value = pick(metric, meta.agg, curSA, curL)
+    const prevValue = pick(metric, meta.agg, prevSA, prevL)
+    const yoyValue = pick(metric, meta.agg, yoySA, yoyL)
+    const bm = bmMap.get(metric) || { avg: null, top: null, pct: null, rank: null }
+    return {
       metric_name: metric,
       label: meta.label,
       value,
       unit: meta.unit,
       agg: meta.agg,
-      as_of: asOf,
+      as_of: asOfMap.get(metric) ?? null,
       prev_value: prevValue,
       mom_pct: pct(value, prevValue),
       yoy_value: yoyValue,
@@ -621,8 +735,8 @@ export async function kpiSnapshot(
       percentile: bm.pct,
       industry_rank: bm.rank,
       lower_is_better: !!meta.lower_is_better,
-    })
-  }
+    }
+  })
   return { ok: true, kpis }
 }
 

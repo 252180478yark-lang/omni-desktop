@@ -13,10 +13,12 @@
 import { useState, useEffect, useCallback } from 'react'
 import { BarChart3, RefreshCw, X } from 'lucide-react'
 import { GlobalControls } from './analysis/GlobalControls'
+import { NlQueryBar } from './analysis/NlQueryBar'
 import { BossPanel } from './analysis/BossPanel'
 import { OperatorPanel } from './analysis/OperatorPanel'
 import { ContentEffectPanel } from './analysis/ContentEffectPanel'
-import { AnalyticsControlsProvider } from '@/hooks/useAnalyticsControls'
+import { EconPanel } from './analysis/econ/EconPanel'
+import { AnalyticsControlsProvider, useAnalyticsControls } from '@/hooks/useAnalyticsControls'
 import type {
   AnalyticsAnomaliesResult, AnalyticsProposalsResult, AnomalyCard, ProposalCard,
 } from '@shared/types'
@@ -26,7 +28,14 @@ interface Props {
   onClose: () => void
 }
 
-type Face = 'boss' | 'operator' | 'content'
+type Face = 'boss' | 'operator' | 'content' | 'econ'
+
+const FACE_LABELS: Record<Face, string> = {
+  boss: '老板面',
+  operator: '操盘手面',
+  content: '内容面',
+  econ: '经济账',
+}
 
 export function AnalysisView({ onClose }: Props) {
   return (
@@ -37,6 +46,7 @@ export function AnalysisView({ onClose }: Props) {
 }
 
 function AnalysisViewInner({ onClose }: Props) {
+  const { bumpRefresh } = useAnalyticsControls()
   const [face, setFace] = useState<Face>('boss')
   const [anomalies, setAnomalies] = useState<AnalyticsAnomaliesResult | null>(null)
   const [proposals, setProposals] = useState<AnalyticsProposalsResult | null>(null)
@@ -94,7 +104,7 @@ function AnalysisViewInner({ onClose }: Props) {
         <h2 className="text-sm font-semibold text-claude-text dark:text-claude-textDark">分析</h2>
         {/* 两面切换 */}
         <div className="inline-flex rounded-claude-md bg-claude-bgSoft dark:bg-claude-bgSoftDark p-0.5 ml-1">
-          {(['boss', 'operator', 'content'] as Face[]).map((f) => (
+          {(['boss', 'operator', 'content', 'econ'] as Face[]).map((f) => (
             <button
               key={f}
               type="button"
@@ -106,16 +116,16 @@ function AnalysisViewInner({ onClose }: Props) {
                   : 'text-claude-textWeak dark:text-claude-textWeakDark hover:text-claude-text dark:hover:text-claude-textDark',
               )}
             >
-              {f === 'boss' ? '老板面' : f === 'operator' ? '操盘手面' : '内容面'}
+              {FACE_LABELS[f]}
             </button>
           ))}
         </div>
         <div className="ml-auto flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setRefreshTick((t) => t + 1)}
+            onClick={() => { setRefreshTick((t) => t + 1); bumpRefresh() }}
             className="p-1.5 rounded-md text-claude-textWeak dark:text-claude-textWeakDark hover:text-claude-text dark:hover:text-claude-textDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark"
-            title="刷新队列"
+            title="刷新（队列+图表）"
           >
             <RefreshCw className={cn('w-4 h-4', loading && 'animate-spinner-rotate')} />
           </button>
@@ -133,6 +143,9 @@ function AnalysisViewInner({ onClose }: Props) {
       {/* 全局控件 (时间窗 + 维度筛选) */}
       <GlobalControls />
 
+      {/* 口语问数细条 (全 face 常驻) */}
+      <NlQueryBar />
+
       {/* body: 当前面板 */}
       <div className="flex-1 overflow-y-auto p-4">
         {face === 'boss' ? (
@@ -148,8 +161,10 @@ function AnalysisViewInner({ onClose }: Props) {
           />
         ) : face === 'operator' ? (
           <OperatorPanel />
-        ) : (
+        ) : face === 'content' ? (
           <ContentEffectPanel />
+        ) : (
+          <EconPanel />
         )}
       </div>
     </div>

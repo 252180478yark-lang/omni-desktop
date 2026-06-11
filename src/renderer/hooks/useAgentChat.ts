@@ -48,6 +48,8 @@ interface UseAgentChatResult {
   sendPrompt: (sessionId: string, prompt: string, attachments?: ChatAttachment[]) => void
   cancel: () => void
   decideGate: (shortId: string, decision: 'approved' | 'rejected', note?: string) => void
+  // 执行结果满意度闭环: run_review 卡拍板后原地写 review_decision (仿 decideGate)
+  resolveRunReview: (reviewId: string, decision: 'continue' | 'finish' | 'regen') => void
   setRunning: (v: boolean) => void
 }
 
@@ -139,6 +141,31 @@ export function useAgentChat(
             totalDurationMs: s.totalDurationMs + (event.duration_ms || 0),
             totalTurns: s.totalTurns + 1,
           }))
+          // 执行结果满意度闭环: 合成 run_review 卡 (易失性 — 只活在本次会话内存,
+          // 重开会话 history 重放不含它, 属预期行为)
+          setMessages((prev) => {
+            // 旧轮未决卡先自动置为收工 (失效置灰), 保证只有最新一张活卡
+            const next = prev.map((m) =>
+              m.role === 'run_review' && !m.review_decision
+                ? { ...m, review_decision: 'finish' as const }
+                : m,
+            )
+            // 评分目标 = 最后一条有正文的 assistant 消息; 没有就不插卡
+            let target: ChatMessage | null = null
+            for (let i = next.length - 1; i >= 0; i--) {
+              if (next[i].role === 'assistant' && next[i].text) { target = next[i]; break }
+            }
+            if (!target) return next
+            next.push({
+              id: `review-${target.id}-${next.length}`,
+              session_id: event.session_id,
+              role: 'run_review',
+              review_target_id: target.id,
+              text: '',
+              created_at: new Date().toISOString(),
+            })
+            return next
+          })
           // 1s 后回 idle (留时间老板看 done pulse)
           if (doneTimerRef.current) clearTimeout(doneTimerRef.current)
           doneTimerRef.current = setTimeout(() => {
@@ -213,6 +240,13 @@ export function useAgentChat(
     if (status === 'waiting_gate') setStatus('thinking')
   }, [status])
 
+  // run_review 卡拍板: 原地写 review_decision (仿 decideGate; 发消息/打分由 ChatLayout 编排)
+  const resolveRunReview = useCallback((reviewId: string, decision: 'continue' | 'finish' | 'regen') => {
+    setMessages((prev) => prev.map((m) => (
+      m.id === reviewId && m.role === 'run_review' ? { ...m, review_decision: decision } : m
+    )))
+  }, [])
+
   return {
     session,
     messages,
@@ -224,6 +258,7 @@ export function useAgentChat(
     sendPrompt,
     cancel,
     decideGate,
+    resolveRunReview,
     setRunning,
   }
 }

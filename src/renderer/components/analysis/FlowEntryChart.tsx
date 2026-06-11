@@ -11,6 +11,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -71,7 +72,7 @@ export function FlowEntryChart() {
               <XAxis type="number" tickFormatter={pct} tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" domain={[0, 1]} />
               <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: '#7a7a7a' }} stroke="#d8d4cc" width={48} />
               <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 formatter={(v, n) => [pct(num(v)), DIM.find((d) => d.key === n)?.label || String(n)]}
               />
               <Legend formatter={(v) => DIM.find((d) => d.key === v)?.label || v} wrapperStyle={{ fontSize: 10 }} />

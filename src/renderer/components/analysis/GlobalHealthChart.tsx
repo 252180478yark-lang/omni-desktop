@@ -10,6 +10,7 @@ import {
 } from 'recharts'
 import type { MetricSeries } from '@shared/types'
 import { FreshnessBadge } from './FreshnessBadge'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
 
 // 指标中文名 (没列到的直接用 metric_name)
@@ -142,10 +143,7 @@ export function GlobalHealthChart({ series, days, loading }: Props) {
               />
               <YAxis tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" width={48} />
               <Tooltip
-                contentStyle={{
-                  fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1',
-                  backgroundColor: '#ffffff', color: '#2c2c2c',
-                }}
+                contentStyle={chartTooltipStyle()}
                 labelFormatter={(d) => `日期 ${d}`}
                 formatter={(v, name) => [v as number, metricLabel(String(name))]}
               />

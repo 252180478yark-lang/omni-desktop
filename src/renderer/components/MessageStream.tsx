@@ -5,6 +5,7 @@ import type { ActiveToolHint, AgentStatus } from '@/hooks/useAgentChat'
 import { MessageBubble } from './MessageBubble'
 import { ToolResultCard } from './ToolResultCard'
 import { HumanGateCard } from './HumanGateCard'
+import { RunReviewCard } from './RunReviewCard'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ExecutionTimeline } from './ExecutionTimeline'
 import { cn } from '@/lib/cn'
@@ -68,6 +69,10 @@ interface Props {
   status: AgentStatus
   activeTool: ActiveToolHint | null
   onDecideGate: (shortId: string, decision: 'approved' | 'rejected', note?: string) => void
+  // 执行结果满意度闭环: run_review 卡拍板上抛 ChatLayout (仿 onDecideGate 的链)
+  onRunReview: (reviewId: string, decision: 'continue' | 'finish' | 'regen', payload?: { category?: string; note?: string }) => void
+  // agent 忙碌态 (含 waiting_gate + running, ChatLayout 统一算) — 禁点满意度卡, 防一键掐掉等审批的运行
+  reviewBusy: boolean
 }
 
 /**
@@ -78,10 +83,11 @@ interface Props {
  * - tool_call → ToolCallChip (跟 message stream 左对齐, ml-11 跟 assistant 头像对齐)
  * - tool_result → ToolResultCard (附件 + raw JSON; ml-11 同上)
  * - human_gate → HumanGateCard (老板批/驳)
+ * - run_review → RunReviewCard (task_done 后合成的满意度卡; 不并入时间线, 独立渲染)
  * - system + text 含 thinking → ThinkingBlock (淡灰斜体, 折叠)
  * - 末尾根据 status 加 pulse (thinking / tool_running)
  */
-export function MessageStream({ messages, status, activeTool, onDecideGate }: Props) {
+export function MessageStream({ messages, status, activeTool, onDecideGate, onRunReview, reviewBusy }: Props) {
   const bottomRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -149,6 +155,19 @@ export function MessageStream({ messages, status, activeTool, onDecideGate }: Pr
                 summary={m.gate_summary || ''}
                 decision={m.gate_decision || 'pending'}
                 onDecide={(d, n) => onDecideGate(m.gate_short_id!, d, n)}
+              />
+            )
+          }
+
+          // 执行结果满意度闭环: task_done 后合成的 run_review 卡
+          if (m.role === 'run_review') {
+            return (
+              <RunReviewCard
+                key={m.id}
+                reviewId={m.id}
+                decision={m.review_decision}
+                busy={reviewBusy}
+                onDecide={(d, payload) => onRunReview(m.id, d, payload)}
               />
             )
           }

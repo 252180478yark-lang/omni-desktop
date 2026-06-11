@@ -51,6 +51,13 @@ import {
   IPC_ANALYTICS_NL_QUERY,
   IPC_ANALYTICS_DIM,
   IPC_ANALYTICS_CONTENT_PRODUCTION,
+  IPC_ANALYTICS_ECON_OVERVIEW,
+  IPC_ANALYTICS_ECON_BARCODES,
+  IPC_ANALYTICS_ECON_CHANNEL_COMPARE,
+  IPC_ANALYTICS_ECON_COMPOSITION,
+  IPC_ANALYTICS_ECON_LOGISTICS_QUOTE,
+  IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES,
+  IPC_ANALYTICS_ECON_PROFIT_RANK,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
   IPC_MEDIA_DOWNLOAD,
@@ -77,6 +84,10 @@ import type {
   AnalyticsNlQueryArg, AnalyticsNlQueryResult,
   AnalyticsDimArg, AnalyticsDimResult,
   AnalyticsContentProductionResult,
+  AnalyticsRange,
+  EconOverviewResult, EconBarcodesResult, EconChannelCompareArg, EconChannelCompareResult,
+  EconCompositionArg, EconCompositionResult, EconLogisticsQuoteArg, EconLogisticsQuoteResult,
+  EconLogisticsProvincesResult, EconProfitRankResult,
   PlatformLoginResult, PlatformAuthStatusResult,
   IpcMediaDownloadArg, MediaDownloadResult,
 } from '@shared/types'
@@ -184,6 +195,21 @@ const api = {
       ipcRenderer.invoke(IPC_ANALYTICS_DIM, arg),
     contentProduction: (): Promise<AnalyticsContentProductionResult> =>
       ipcRenderer.invoke(IPC_ANALYTICS_CONTENT_PRODUCTION),
+    // === 经济账（BI 第 4 面，2026-06-11; 员工口径, 真实成本只走聊天 MCP tool） ===
+    econOverview: (): Promise<EconOverviewResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_OVERVIEW),
+    econBarcodes: (): Promise<EconBarcodesResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_BARCODES),
+    econChannelCompare: (arg: EconChannelCompareArg): Promise<EconChannelCompareResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_CHANNEL_COMPARE, arg),
+    econComposition: (arg: EconCompositionArg): Promise<EconCompositionResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_COMPOSITION, arg),
+    econLogisticsQuote: (arg: EconLogisticsQuoteArg): Promise<EconLogisticsQuoteResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_LOGISTICS_QUOTE, arg),
+    econLogisticsProvinces: (): Promise<EconLogisticsProvincesResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES),
+    econProfitRank: (arg: { range: AnalyticsRange }): Promise<EconProfitRankResult> =>
+      ipcRenderer.invoke(IPC_ANALYTICS_ECON_PROFIT_RANK, arg),
   },
   // === 平台登录 (2026-06-03) ===
   platformLogin: (platform: string): Promise<PlatformLoginResult> =>

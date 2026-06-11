@@ -15,7 +15,8 @@ import { cn } from '@/lib/cn'
  * - popover 内嵌, 不弹全屏 modal, 紧凑
  */
 
-const CATEGORY_LABELS: Record<MessageRatingCategory, string> = {
+// RunReviewCard (执行结果满意度闭环) 复用同一份 7 类中文 label, 防两处漂移
+export const CATEGORY_LABELS: Record<MessageRatingCategory, string> = {
   prompt_bad: '提示词不对',
   tradeoff_wrong: '取舍/重点错了',
   factual_error: '事实/数据错',

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Package, Store, Video, ChartBar } from 'lucide-react'
+import { Package, Store, Video, ChartBar, Zap } from 'lucide-react'
 import { Logo } from './Logo'
 import { useGreeting } from '@/hooks/useGreeting'
 import { cn } from '@/lib/cn'
 
 interface Props {
   onPickPrompt: (prompt: string) => void
+  /** 技能选择器 (Ctrl+J 同款入口): 建议卡之上的主按钮 */
+  onOpenSkillPicker?: () => void
 }
 
 interface PromptSuggestion {
@@ -37,7 +39,7 @@ const SUGGESTIONS: PromptSuggestion[] = [
   },
 ]
 
-export function WelcomeScreen({ onPickPrompt }: Props) {
+export function WelcomeScreen({ onPickPrompt, onOpenSkillPicker }: Props) {
   const greeting = useGreeting()
   const [username, setUsername] = useState('Boss')
   useEffect(() => {
@@ -53,6 +55,21 @@ export function WelcomeScreen({ onPickPrompt }: Props) {
       <p className="text-claude-textSoft dark:text-claude-textSoftDark text-sm mb-10">
         今天想跟 omni 聊点啥？
       </p>
+
+      {onOpenSkillPicker && (
+        <button
+          onClick={onOpenSkillPicker}
+          className={cn(
+            'flex items-center justify-center gap-2 max-w-2xl w-full px-4 py-3 mb-3 rounded-claude-lg',
+            'bg-claude-accent dark:bg-claude-accentDark text-white text-sm font-medium',
+            'shadow-md hover:opacity-90 transition-all',
+          )}
+        >
+          <Zap className="w-4 h-4" />
+          技能面板 — 选技能、填参数、直接跑
+          <kbd className="ml-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/20">Ctrl+J</kbd>
+        </button>
+      )}
 
       <div className="grid grid-cols-2 gap-3 max-w-2xl w-full">
         {SUGGESTIONS.map((s, i) => {

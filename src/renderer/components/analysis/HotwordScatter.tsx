@@ -11,6 +11,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -75,7 +76,7 @@ export function HotwordScatter() {
               <ReferenceLine y={my} stroke="#d8d4cc" strokeDasharray="3 3" />
               <Tooltip
                 cursor={{ strokeDasharray: '3 3' }}
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 formatter={(v, n) => [fmtNum(v as number), n === 'x' ? '搜索热度' : '机会分']}
                 labelFormatter={(_l, p) => (p?.[0]?.payload?.name as string) || ''}
               />

@@ -152,7 +152,7 @@ export function SettingsPanel({ open, onClose }: Props) {
               </button>
             </div>
             <div className="mt-1 text-xs text-gemini-weak">
-              默认 E:\agent\omni — 这是关键：cwd 落 omni 才能拿到 .claude/skills/ 下 7 个业务 skill
+              默认 E:\agent\omni — 这是关键：cwd 落 omni 才能拿到 .claude/skills/ 下 11 个业务 skill
               （cost-luru / sku-pipeline / product-analysis 等）。用户级 ~/.claude/skills/ 55 个公共 skill
               跟 cwd 无关永远可用。
             </div>

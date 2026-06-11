@@ -1,5 +1,5 @@
-import { useState, useRef } from 'react'
-import { Send, Paperclip, X, Square, Loader2, Pause, Check, Mic } from 'lucide-react'
+import { useState, useRef, useEffect } from 'react'
+import { Send, Paperclip, X, Square, Loader2, Pause, Check, Mic, Sparkles } from 'lucide-react'
 import type { ChatAttachment } from '@shared/types'
 import type { AgentStatus, ActiveToolHint } from '@/hooks/useAgentChat'
 import { cn } from '@/lib/cn'
@@ -16,6 +16,10 @@ interface Props {
   activeTool: ActiveToolHint | null
   onSend: (prompt: string, attachments?: ChatAttachment[]) => void
   onCancel: () => void
+  /** 技能选择器: 工具条 Sparkles 按钮 (Ctrl+J 同款入口) */
+  onOpenSkillPicker?: () => void
+  /** 技能面板「填入输入框」: nonce 变化时把 text 填进输入框 (同文案重复注入也触发) */
+  draftInject?: { text: string; nonce: number } | null
 }
 
 interface UploadedFile {
@@ -53,7 +57,7 @@ function attachmentTypeForMime(mime: string, filename: string): ChatAttachment['
  * - isBusy (thinking/tool_running/waiting_gate) → Send 变 Square 红色 cancel
  * - idle/done → Send 锈橙 enabled (有内容时)
  */
-export function InputBar({ sessionId, running, status, activeTool, onSend, onCancel }: Props) {
+export function InputBar({ sessionId, running, status, activeTool, onSend, onCancel, onOpenSkillPicker, draftInject }: Props) {
   const [input, setInput] = useState('')
   const [files, setFiles] = useState<UploadedFile[]>([])
   const [uploading, setUploading] = useState(false)
@@ -68,6 +72,20 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
 
   // 切片 6: isBusy 由 status 推 (running 跟 status 应该同步, 用 status 更精细)
   const isBusy = status === 'thinking' || status === 'tool_running' || status === 'waiting_gate' || running
+
+  // 技能面板「填入输入框」: nonce 变化 → text 填进输入框并聚焦 (老板可微调再发)
+  useEffect(() => {
+    if (!draftInject) return
+    setInput(draftInject.text)
+    setTimeout(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.style.height = 'auto'
+      el.style.height = Math.min(el.scrollHeight, 160) + 'px'
+    }, 0)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftInject?.nonce])
 
   const handleSend = () => {
     if (isBusy) return
@@ -250,6 +268,18 @@ export function InputBar({ sessionId, running, status, activeTool, onSend, onCan
             onChange={handleFileUpload}
             className="hidden"
           />
+          {onOpenSkillPicker && (
+            <button
+              onClick={onOpenSkillPicker}
+              className={cn(
+                'shrink-0 w-9 h-9 rounded-claude-sm flex items-center justify-center transition-colors',
+                'text-claude-textSoft dark:text-claude-textSoftDark hover:bg-claude-bgSoft dark:hover:bg-claude-bgSoftDark',
+              )}
+              title="技能面板 (Ctrl+J)"
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={toggleRecording}
             disabled={transcribing || isBusy}

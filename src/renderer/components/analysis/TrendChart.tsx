@@ -12,6 +12,7 @@ import type { MetricTrend } from '@shared/types'
 import { useAnalyticsControls } from '@/hooks/useAnalyticsControls'
 import { ChartCard } from './ChartCard'
 import { fmtMetric, SERIES_COLORS } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 import { cn } from '@/lib/cn'
 
 interface Props {
@@ -72,7 +73,7 @@ export function TrendChart({ metric, title }: Props) {
               <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#7a7a7a' }} tickFormatter={(d: string) => String(d).slice(5)} stroke="#a3a3a3" />
               <YAxis tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" width={52} tickFormatter={(v: number) => unit === '%' ? (v * 100).toFixed(0) + '%' : String(v)} />
               <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 labelFormatter={(d) => `日期 ${d}`}
                 formatter={(v, name) => [fmtMetric(v as number, unit), String(name)]}
               />

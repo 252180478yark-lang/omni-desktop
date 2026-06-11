@@ -13,6 +13,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -122,7 +123,7 @@ export function CrowdBig8Chart() {
                 <XAxis dataKey="crowd" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" interval={0} angle={-20} textAnchor="end" height={48} />
                 <YAxis tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" width={40} tickFormatter={(v: number) => fmtNum(v)} />
                 <Tooltip
-                  contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                  contentStyle={chartTooltipStyle()}
                   formatter={(v, n) => {
                     const s = stages.find((x) => x.key === n)
                     return [fmtNum(v as number) + ' 人', s?.label || String(n)]

@@ -55,6 +55,13 @@ import {
   IPC_ANALYTICS_NL_QUERY,
   IPC_ANALYTICS_DIM,
   IPC_ANALYTICS_CONTENT_PRODUCTION,
+  IPC_ANALYTICS_ECON_OVERVIEW,
+  IPC_ANALYTICS_ECON_BARCODES,
+  IPC_ANALYTICS_ECON_CHANNEL_COMPARE,
+  IPC_ANALYTICS_ECON_COMPOSITION,
+  IPC_ANALYTICS_ECON_LOGISTICS_QUOTE,
+  IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES,
+  IPC_ANALYTICS_ECON_PROFIT_RANK,
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
   IPC_MEDIA_DOWNLOAD,
@@ -77,13 +84,17 @@ import type {
   AnalyticsFunnelResult, AnalyticsRankArg, AnalyticsRankResult, AnalyticsFiveAResult,
   AnalyticsAssetPerfResult, AnalyticsAiAnalysisArg, AnalyticsAiAnalysisResult,
   AnalyticsContentProductionResult,
-  AnalyticsNlQueryArg, AnalyticsNlQueryResult, AnalyticsQueryArg, AiAnalysisSection,
+  AnalyticsNlQueryArg, AnalyticsNlQueryResult, AnalyticsQueryArg, AnalyticsDimArg, AiAnalysisSection,
+  EconOverviewResult, EconBarcodesResult, EconChannelCompareArg, EconChannelCompareResult,
+  EconCompositionArg, EconCompositionResult, EconLogisticsQuoteArg, EconLogisticsQuoteResult,
+  EconLogisticsProvincesResult, EconProfitRankResult, AnalyticsRange,
   IpcPlatformLoginArg, PlatformLoginResult, PlatformAuthStatusResult,
   IpcMediaDownloadArg, MediaDownloadResult,
   SessionState, ChatMessage, ChatAttachment, ClaudeStreamChunk,
   RendererPushEvent, AppSettings, TabInfo,
 } from '@shared/types'
 import * as analytics from './analytics-queries'
+import * as economics from './economics-queries'
 import { extractAttachmentsFromContent } from './extract-attachments'
 import { toRendererUrl, fileUrlToHostPath } from './file-protocol'
 import { logClientEvent } from './client-logger'
@@ -1168,7 +1179,7 @@ export function registerIpcHandlers(): void {
 
   // analytics:dim — 通用维表读取 (BI 2.0 14 张维表, pg 直查白名单).
   ipcMain.handle(IPC_ANALYTICS_DIM, wrapHandler(IPC_ANALYTICS_DIM,
-    async (_e, arg: { table: string; latestOnly?: boolean; limit?: number; where?: Record<string, string | number> }) => {
+    async (_e, arg: AnalyticsDimArg) => {
       try {
         return await analytics.dimTable(arg)
       } catch (e) {
@@ -1186,6 +1197,89 @@ export function registerIpcHandlers(): void {
           ok: false, as_of: null, funnel: [], script_kinds: [], asset_types: [], timeline: [],
           totals: { matrix_runs: 0, audience_runs: 0, scripts: 0, assets: 0, assets_adopted: 0, assets_with_metrics: 0 },
           error: (e as Error).message,
+        }
+      }
+    }))
+
+  // === 经济账（BI 第 4 面，2026-06-11） ===
+  //
+  // pg 直查 accounting schema (economics-queries.ts), 员工口径 (visibility
+  // public+shared 硬编码, 真实成本只走聊天 MCP tool). 全 fail-open.
+
+  // analytics:econOverview — 经济总览 (每 active SKU 一行经济卡)
+  ipcMain.handle(IPC_ANALYTICS_ECON_OVERVIEW, wrapHandler(IPC_ANALYTICS_ECON_OVERVIEW,
+    async (): Promise<EconOverviewResult> => {
+      try {
+        return await economics.econOverview()
+      } catch (e) {
+        return { ok: false, rows: [], fee_rate: 0.05, fee_rate_source: 'default', as_of: null, error: (e as Error).message }
+      }
+    }))
+
+  // analytics:econBarcodes — 工厂单品 (条码) 清单 (渠道对比选择器数据源)
+  ipcMain.handle(IPC_ANALYTICS_ECON_BARCODES, wrapHandler(IPC_ANALYTICS_ECON_BARCODES,
+    async (): Promise<EconBarcodesResult> => {
+      try {
+        return await economics.econBarcodes()
+      } catch (e) {
+        return { ok: false, rows: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:econChannelCompare — 某条码的渠道对比 (tmall/jd + 抖音参考)
+  ipcMain.handle(IPC_ANALYTICS_ECON_CHANNEL_COMPARE, wrapHandler(IPC_ANALYTICS_ECON_CHANNEL_COMPARE,
+    async (_e, arg: EconChannelCompareArg): Promise<EconChannelCompareResult> => {
+      try {
+        return await economics.econChannelCompare(arg.barcode)
+      } catch (e) {
+        return { ok: false, barcode: arg?.barcode || '', rows: [], price_list: null, douyin_refs: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:econComposition — 成本构成 (渠道 components 展开 / 抖音 cost_items 明细)
+  ipcMain.handle(IPC_ANALYTICS_ECON_COMPOSITION, wrapHandler(IPC_ANALYTICS_ECON_COMPOSITION,
+    async (_e, arg: EconCompositionArg): Promise<EconCompositionResult> => {
+      try {
+        return await economics.econComposition(arg || {})
+      } catch (e) {
+        return { ok: false, error: (e as Error).message }
+      }
+    }))
+
+  // analytics:econLogisticsQuote — 物流报价测算 (重量+目的省→档位价)
+  ipcMain.handle(IPC_ANALYTICS_ECON_LOGISTICS_QUOTE, wrapHandler(IPC_ANALYTICS_ECON_LOGISTICS_QUOTE,
+    async (_e, arg: EconLogisticsQuoteArg): Promise<EconLogisticsQuoteResult> => {
+      try {
+        return await economics.econLogisticsQuote(arg)
+      } catch (e) {
+        return {
+          ok: false, weight_kg: null, weight_source: null, dest_province: arg?.dest_province || '',
+          price: null, tier: null, extra_per_kg: null, missing_weights: [], carrier: null,
+          error: (e as Error).message,
+        }
+      }
+    }))
+
+  // analytics:econLogisticsProvinces — 物流目的省清单 (UI 下拉)
+  ipcMain.handle(IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES, wrapHandler(IPC_ANALYTICS_ECON_LOGISTICS_PROVINCES,
+    async (): Promise<EconLogisticsProvincesResult> => {
+      try {
+        return await economics.econLogisticsProvinces()
+      } catch (e) {
+        return { ok: false, provinces: [], origins: [], carriers: [], error: (e as Error).message }
+      }
+    }))
+
+  // analytics:econProfitRank — 毛利×销售联动估算排行 (GMV × 单件毛利率)
+  ipcMain.handle(IPC_ANALYTICS_ECON_PROFIT_RANK, wrapHandler(IPC_ANALYTICS_ECON_PROFIT_RANK,
+    async (_e, arg: { range: AnalyticsRange }): Promise<EconProfitRankResult> => {
+      try {
+        return await economics.econProfitRank(arg.range)
+      } catch (e) {
+        return {
+          ok: false, rows: [],
+          estimate_note: '估算 = SKU 支付GMV × 单件毛利率（员工口径成本），未扣广告费/退款，仅供排序参考',
+          as_of: null, error: (e as Error).message,
         }
       }
     }))

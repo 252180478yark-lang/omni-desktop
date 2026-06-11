@@ -14,6 +14,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS, fmtNum } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -170,7 +171,7 @@ export function PriceBandChart() {
                 <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" interval={0} angle={-20} textAnchor="end" height={42} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#a3a3a3" width={28} />
                 <Tooltip
-                  contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                  contentStyle={chartTooltipStyle()}
                   formatter={(v) => [`${v} 个竞品`, '']}
                   labelFormatter={(l) => `¥${l} 价位`}
                 />

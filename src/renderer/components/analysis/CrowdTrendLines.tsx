@@ -11,6 +11,7 @@ import {
 import type { AnalyticsDimResult } from '@shared/types'
 import { ChartCard } from './ChartCard'
 import { SERIES_COLORS } from '@/lib/metric-format'
+import { chartTooltipStyle } from '@/lib/chart-theme'
 
 const num = (v: unknown): number => {
   const n = typeof v === 'string' ? parseFloat(v) : (v as number)
@@ -74,7 +75,7 @@ export function CrowdTrendLines() {
               <YAxis tick={{ fontSize: 10, fill: '#7a7a7a' }} stroke="#d8d4cc" width={44}
                 tickFormatter={(v: number) => (v * 100).toFixed(1) + '%'} />
               <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid #e8e6e1', backgroundColor: '#ffffff', color: '#2c2c2c' }}
+                contentStyle={chartTooltipStyle()}
                 formatter={(v, n) => [(num(v) * 100).toFixed(2) + '%', SCOPES.find((s) => s.key === n)?.label || String(n)]}
               />
               <Legend formatter={(v) => SCOPES.find((s) => s.key === v)?.label || v} wrapperStyle={{ fontSize: 10 }} />

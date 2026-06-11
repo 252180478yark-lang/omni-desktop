@@ -397,7 +397,7 @@ export async function econComposition(arg: EconCompositionArg): Promise<EconComp
 // ─────────────────────────── 5) 物流报价测算 ───────────────────────────
 
 const BIG_WEIGHT_NOTE =
-  '续重口径以快递合同为准（>3KG = 2-3KG档 + 续重×整KG进位），进位规则未经老板确认，仅供测算'
+  '>3KG = 2-3KG 档基础价 + 超出部分按实际重量×续重单价（老板确认 2026-06-11：按实际重量核算，不整KG进位）'
 
 export async function econLogisticsQuote(arg: EconLogisticsQuoteArg): Promise<EconLogisticsQuoteResult> {
   const pool = getPgPool()
@@ -477,7 +477,7 @@ export async function econLogisticsQuote(arg: EconLogisticsQuoteArg): Promise<Ec
 
   // ② 档位匹配
   if (kg > 3) {
-    // >3KG: 2-3KG 档 (weight_from_kg=2 的 per_order 行) + Math.ceil(kg-3) × 续重单价
+    // >3KG: 2-3KG 档 (weight_from_kg=2 的 per_order 行) + (kg-3) 按实际重量 × 续重单价
     const [baseTier, extraRow] = await Promise.all([
       pool.query<{ price: string; weight_from_kg: string; weight_to_kg: string | null; carrier: string | null }>(
         `SELECT l.price, l.weight_from_kg, l.weight_to_kg, l.carrier
@@ -503,7 +503,7 @@ export async function econLogisticsQuote(arg: EconLogisticsQuoteArg): Promise<Ec
     return {
       ...base,
       ok: true,
-      price: num(bt.price) + Math.ceil(kg - 3) * extraPerKg,
+      price: Math.round((num(bt.price) + (kg - 3) * extraPerKg) * 100) / 100,
       tier: { from: num(bt.weight_from_kg), to: numOrNull(bt.weight_to_kg) },
       extra_per_kg: extraPerKg,
       formula_note: BIG_WEIGHT_NOTE,

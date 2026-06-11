@@ -197,7 +197,7 @@ export function LogisticsCalculator() {
             </div>
             <div className="text-[11px] text-claude-textSoft dark:text-claude-textSoftDark">
               {quote.extra_per_kg != null
-                ? `>3KG：${quote.tier ? `${quote.tier.from}–${quote.tier.to ?? '∞'} KG 档基础价` : '基础价'} + 续重 ${fmtYuan(quote.extra_per_kg)}/KG（整KG进位）`
+                ? `>3KG：${quote.tier ? `${quote.tier.from}–${quote.tier.to ?? '∞'} KG 档基础价` : '基础价'} + 续重 ${fmtYuan(quote.extra_per_kg)}/KG（按实际重量）`
                 : quote.tier
                   ? `落档 ${quote.tier.from}–${quote.tier.to ?? '∞'} KG`
                   : '落档信息缺失'}

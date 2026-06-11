@@ -980,3 +980,23 @@ export interface EconProfitRankResult {
   as_of: string | null
   error?: string
 }
+
+// === 工具全集面板 (2026-06-12) ===
+// KE /api/v1/mcp/catalog/tools 返回的 78 个 MCP tool 目录条目;
+// 桌面「🧰 工具全集」面板按 input_schema 自动生成表单, 按名执行 (catalog/exec).
+export interface ToolCatalogEntry {
+  name: string
+  description: string
+  input_schema: { type?: string; properties?: Record<string, any>; required?: string[] }
+  require_approval: boolean
+}
+
+export interface ToolCatalogResult {
+  ok: boolean
+  count?: number
+  tools?: ToolCatalogEntry[]
+  error?: string
+  detail?: string
+}
+
+export interface IpcExecToolArg { tool_name: string; args: Record<string, unknown> }

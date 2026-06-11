@@ -80,6 +80,12 @@ export const IPC_ANALYTICS_NL_QUERY = 'analytics:nlQuery'           // 自然语
 export const IPC_ANALYTICS_DIM = 'analytics:dim'                    // 通用维表读取 (BI 2.0 14 张维表白名单)
 export const IPC_ANALYTICS_CONTENT_PRODUCTION = 'analytics:contentProduction'  // 内容效果/出片产能 (读 pipeline schema)
 
+// === 工具全集面板 (2026-06-12) ===
+// 78 个 MCP tool 目录 (KE /api/v1/mcp/catalog/tools) + 按名执行 (catalog/exec).
+// 桌面「🧰 工具全集」面板: 自动表单 + 执行 + 结果 + ToolFeedback 点评.
+export const IPC_TOOL_CATALOG = 'tool-catalog'
+export const IPC_TOOL_EXEC = 'tool-exec'
+
 // === 经济账（BI 第 4 面，2026-06-11） ===
 // 取数走 pg 直查 accounting schema (economics-queries.ts), 员工口径 (visibility
 // public+shared 硬编码), 真实成本只走聊天 MCP tool. 全 fail-open.

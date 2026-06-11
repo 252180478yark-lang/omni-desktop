@@ -32,6 +32,8 @@ import {
   IPC_TAB_SET_BOUNDS,
   IPC_RATE_MESSAGE,
   IPC_RATE_TOOL_CALL,
+  IPC_TOOL_CATALOG,
+  IPC_TOOL_EXEC,
   IPC_REPORT_BUG,
   IPC_LIST_BUGS,
   IPC_UPDATE_BUG,
@@ -73,6 +75,7 @@ import type {
   IpcDecideGateArg, IpcUploadFileArg,
   IpcTabCreateArg, IpcTabCloseArg, IpcTabSwitchArg, IpcTabSetPathArg, IpcTabSetBoundsArg,
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse, IpcTranscribeAudioArg, TranscribeResponse,
+  IpcExecToolArg, ToolCatalogResult,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
@@ -809,6 +812,54 @@ export function registerIpcHandlers(): void {
       return { ok: true, ...(data as Record<string, unknown>) }
     } catch (e) {
       return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    }
+  }))
+
+  // === 工具全集面板 (2026-06-12) ===
+  //
+  // 78 个 MCP tool 的目录 + 按名执行, 转发 KE catalog REST:
+  // - GET  /api/v1/mcp/catalog/tools  目录 (name/description/input_schema/require_approval)
+  // - POST /api/v1/mcp/catalog/exec   执行 {tool_name, args} → 工具原始返回
+  // 目录 10s 超时; 执行 420s (LLM 长工具最长 ~6 分钟). KE 不可达返 ok:false 不抛.
+  ipcMain.handle(IPC_TOOL_CATALOG, wrapHandler(IPC_TOOL_CATALOG, async (): Promise<ToolCatalogResult> => {
+    const base = getSettings().omniKeUrl
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 10_000)
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/catalog/tools`, { signal: ac.signal })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      return data as ToolCatalogResult
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    } finally {
+      clearTimeout(timer)
+    }
+  }))
+
+  ipcMain.handle(IPC_TOOL_EXEC, wrapHandler(IPC_TOOL_EXEC, async (_e, arg: IpcExecToolArg): Promise<Record<string, unknown>> => {
+    const base = getSettings().omniKeUrl
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 420_000)
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/catalog/exec`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool_name: arg.tool_name, args: arg.args || {} }),
+        signal: ac.signal,
+      })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        // 404 unknown_tool / 422 bad_args / 500 — body 透传给前端看 error/hint
+        return { ok: false, http_status: resp.status, ...(data as Record<string, unknown>) }
+      }
+      return data as Record<string, unknown>
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    } finally {
+      clearTimeout(timer)
     }
   }))
 

@@ -34,6 +34,8 @@ interface Props {
   analysisActive: boolean
   // 平台登录面板 (2026-06-03)
   onOpenPlatformLogin: () => void
+  // 工具全集面板 (2026-06-12)
+  onOpenToolCatalog: () => void
 }
 
 /** 取 session title 的第一个非空字符作为折叠态的缩写 (中文/英文都行) */
@@ -67,7 +69,7 @@ function shortPreview(s: string | null | undefined, n: number = 6): string {
   return trimmed.length > n ? trimmed.slice(0, n) + '…' : trimmed
 }
 
-export function Sidebar({ currentId, onSelect, onOpenSettings, onOpenBugLibrary, onOpenAnalysis, analysisActive, onOpenPlatformLogin }: Props) {
+export function Sidebar({ currentId, onSelect, onOpenSettings, onOpenBugLibrary, onOpenAnalysis, analysisActive, onOpenPlatformLogin, onOpenToolCatalog }: Props) {
   const [list, setList] = useState<SessionState[]>([])
   const [hovered, setHovered] = useState(false)
   const [omni, setOmni] = useState<OmniStatus>({ backend: 'unknown', frontend: 'unknown' })
@@ -427,6 +429,20 @@ export function Sidebar({ currentId, onSelect, onOpenSettings, onOpenBugLibrary,
         >
           <KeyRound className="w-4 h-4" />
           {expanded && <span>🔑 平台登录</span>}
+        </button>
+
+        <button
+          onClick={onOpenToolCatalog}
+          className={cn(
+            'w-full h-8 inline-flex items-center gap-2 rounded-claude-sm text-xs',
+            'text-claude-textSoft dark:text-claude-textSoftDark',
+            'hover:bg-claude-card dark:hover:bg-claude-cardDark',
+            expanded ? 'px-3 justify-start' : 'justify-center',
+          )}
+          title={!expanded ? '🧰 工具全集 — 78 个 MCP tool 直接跑' : undefined}
+        >
+          <Wrench className="w-4 h-4" />
+          {expanded && <span>🧰 工具全集</span>}
         </button>
 
         <button

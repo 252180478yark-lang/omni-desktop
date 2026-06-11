@@ -7,6 +7,7 @@ import { InputBar } from './InputBar'
 import { SettingsPanel } from './SettingsPanel'
 import { BugLibraryModal } from './BugLibraryModal'
 import { PlatformLoginModal } from './PlatformLoginModal'
+import { ToolCatalogPanel } from './ToolCatalogPanel'
 import { AnalysisView } from './AnalysisView'
 import { TabBar } from './TabBar'
 import { BrowserViewBoundsSync } from './BrowserViewBoundsSync'
@@ -44,6 +45,9 @@ function ChatLayoutInner() {
   const [bugLibraryOpen, setBugLibraryOpen] = useState(false)
   // 平台登录面板 (2026-06-03): 云图/罗盘/抖店 cookie 状态 + 扫码登录
   const [platformLoginOpen, setPlatformLoginOpen] = useState(false)
+  // 工具全集面板 (2026-06-12): Sidebar 🧰 + skill 卡片 tools chip 跳转 (initialTool 定位)
+  const [toolCatalogOpen, setToolCatalogOpen] = useState(false)
+  const [toolCatalogInitial, setToolCatalogInitial] = useState<string | null>(null)
   // 原生分析界面 MVP (蓝图 §6, 2026-06-02): 分析视图覆盖主区 state
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const browserViewContainerRef = useRef<HTMLDivElement | null>(null)
@@ -149,6 +153,18 @@ function ChatLayoutInner() {
     dismiss: (id: string) => resolveSkillSuggest(id, 'dismissed'),
   }), [messages, resolveSkillSuggest, universalSend])
 
+  // 工具全集面板: skill 卡片 tools chip 经 CustomEvent 跳转 (SkillSuggestCard 嵌得深,
+  // 全局事件比层层 prop 透传简单可靠; Sidebar 按钮走普通 prop)
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ tool?: string }>).detail
+      setToolCatalogInitial(detail?.tool || null)
+      setToolCatalogOpen(true)
+    }
+    window.addEventListener('open-tool-catalog', handler)
+    return () => window.removeEventListener('open-tool-catalog', handler)
+  }, [])
+
   // 切片 6: ⌘K / Ctrl+K 全局 hook 触发 CommandPalette toggle;
   // Ctrl/Cmd+J 在消息流里插全菜单技能卡 (0.3.1 模态已删, 改流内)
   useEffect(() => {
@@ -226,6 +242,7 @@ function ChatLayoutInner() {
             onOpenAnalysis={openAnalysis}
             analysisActive={analysisOpen}
             onOpenPlatformLogin={() => setPlatformLoginOpen(true)}
+            onOpenToolCatalog={() => { setToolCatalogInitial(null); setToolCatalogOpen(true) }}
           />
           {/* 原生分析界面 MVP (蓝图 §6): analysisOpen 时覆盖主区, 点 X / 选对话回聊天 */}
           {analysisOpen ? (
@@ -293,6 +310,12 @@ function ChatLayoutInner() {
       <BugLibraryModal open={bugLibraryOpen} onClose={() => setBugLibraryOpen(false)} />
       {/* 平台登录面板 (2026-06-03): 云图/罗盘/抖店扫码 + cookie 状态 */}
       <PlatformLoginModal open={platformLoginOpen} onClose={() => setPlatformLoginOpen(false)} />
+      {/* 工具全集面板 (2026-06-12): 78 个 MCP tool 目录 + 自动表单执行 + 点评 */}
+      <ToolCatalogPanel
+        open={toolCatalogOpen}
+        onClose={() => setToolCatalogOpen(false)}
+        initialTool={toolCatalogInitial}
+      />
       {/* 切片 6: ⌘K 命令面板 (覆盖在最上层, Esc 关) */}
       <CommandPalette
         open={commandPaletteOpen}

@@ -291,6 +291,35 @@ export function SkillSuggestCard({ message, busy, onRun, onDirectSend, onDraft, 
       </div>
       <p className="mt-1 text-xs text-claude-textSoft dark:text-claude-textSoftDark">{picked.desc}</p>
 
+      {/* tools 透明化 (2026-06-12): 这个 skill 串哪些 MCP tool, chip 点开工具全集面板定位 */}
+      {picked.tools && picked.tools.length > 0 && (
+        <div className="mt-1.5 flex items-center gap-1 flex-wrap">
+          <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark shrink-0">
+            串 {picked.tools.length} 个工具：
+          </span>
+          {picked.tools.map((tool) => (
+            <button
+              key={tool}
+              type="button"
+              title={`在工具全集面板里看 ${tool}（可单独执行）`}
+              onClick={() => {
+                window.dispatchEvent(new CustomEvent('open-tool-catalog', { detail: { tool } }))
+              }}
+              className={cn(
+                'px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors',
+                'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+                'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+                'text-claude-textSoft dark:text-claude-textSoftDark',
+                'hover:text-claude-accent dark:hover:text-claude-accentDark',
+                'hover:border-claude-accent dark:hover:border-claude-accentDark',
+              )}
+            >
+              {tool}
+            </button>
+          ))}
+        </div>
+      )}
+
       {picked.costWarning && (
         <div className={cn(
           'flex items-start gap-2 px-2.5 py-1.5 mt-2 rounded-claude-sm text-xs',

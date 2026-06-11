@@ -25,6 +25,8 @@ export interface SkillDef {
   buildPrompt: (v: Record<string, string>) => string
   costWarning?: string
   stepNote?: string
+  /** 这个 skill 编排串的 MCP tool 名 (透明化: SkillSuggestCard 渲 chips, 点开工具全集面板定位) */
+  tools?: string[]
 }
 
 /** 分组渲染顺序 (左列从上往下) */
@@ -42,6 +44,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '找卖点',
     desc: '挖一个 SKU 的三类卖点（功能/情绪/场景），带来源',
     triggers: ['找卖点', '卖点', '产品力', '差异化', '有啥好讲的'],
+    tools: ['list_skus', 'get_sku', 'query_template_chunks', 'search_kb'],
     inputs: [
       { key: 'sku', label: 'SKU', type: 'sku', required: true },
     ],
@@ -54,6 +57,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '写脚本',
     desc: '给 SKU 写视频脚本/直播话术/图文文案（只出脚本不出片，要成片走「出片全链路」）',
     triggers: ['写脚本', '直播话术', '文案', '图文', '种草脚本'],
+    tools: ['list_skus', 'get_sku', 'search_kb', 'query_template_chunks', 'generate_brief'],
     inputs: [
       { key: 'sku', label: 'SKU', type: 'sku', required: true },
       {
@@ -82,6 +86,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '分析 SKU 健康度',
     desc: '单 SKU 体检：成本/利润/数据/历史决策 + 3 条建议（看全店大盘走「今日店铺脉搏」）',
     triggers: ['分析', '健康度', '卖得咋样', '还能推不', '体检'],
+    tools: ['list_skus', 'get_sku', 'query_costs', 'compute_margin', 'fetch_compass_sku_detail', 'search_kb'],
     inputs: [
       { key: 'sku', label: 'SKU', type: 'sku', required: true },
     ],
@@ -94,6 +99,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '今日店铺脉搏',
     desc: '全店当日大盘日报 + 异动判断（单 SKU 体检走「分析 SKU 健康度」）',
     triggers: ['今日大盘', '店铺脉搏', '店铺咋样', '日报'],
+    tools: ['fetch_compass_store_daily', 'fetch_yuntu_brand_mind', 'search_kb'],
     inputs: [
       {
         key: 'range', label: '时间范围', type: 'select', required: false,
@@ -114,6 +120,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '诊断人群包',
     desc: '候选包 vs 行业 A4 比对，出投前诊断卡+提纯施工单（评估已有包用这个；从 0 圈新包走「圈人群策略」）',
     triggers: ['诊断人群包', '适不适合投', '提纯', '候选包', '帮我看看这个包'],
+    tools: ['diagnose_audience_pack'],
     inputs: [
       {
         key: 'candidate', label: '候选包', type: 'text', required: true,
@@ -149,6 +156,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '圈人群策略',
     desc: '从 0 出一份可抄进巨量后台的圈人策略（已有包要「诊断」走上面「诊断人群包」）',
     triggers: ['圈人群', '圈包', '受众咋定', '圈人策略'],
+    tools: ['get_sku', 'search_kb', 'query_template_chunks'],
     inputs: [
       { key: 'audience_desc', label: '人群描述', type: 'text', required: true, placeholder: '例：爱做日料的一线城市年轻家庭' },
       { key: 'sku', label: 'SKU', type: 'sku', required: false, help: '选填，挂上 SKU 策略会贴它的卖点' },
@@ -166,6 +174,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '淘宝竞品调研',
     desc: '搜词出榜单（价格/月销/主图），挑中再深拆 5 维度（卖点/构图/配色/设计/内容）',
     triggers: ['竞品', '对标', '调研淘宝', '扒一下'],
+    tools: ['competitor_search', 'competitor_decompose'],
     inputs: [
       { key: 'query', label: '搜索词', type: 'text', required: true, placeholder: '例：有机酱油' },
     ],
@@ -179,6 +188,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '反推视频',
     desc: '视频→可直接喂回 AI 出片的故事板 prompt 包（image / video i2v / video t2v 三类）',
     triggers: ['反推视频', '拆解视频', '咋拍的', '反推故事板'],
+    tools: ['reverse_storyboard_video'],
     inputs: [
       { key: 'video_path', label: '视频路径', type: 'text', required: true, placeholder: '桌面文件绝对路径' },
       {
@@ -206,6 +216,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '出片全链路',
     desc: '成本→利润→brief→3 分镜图→3 段视频完整编排，每步停下等你确认（只要脚本走「写脚本」）',
     triggers: ['全链路', '出片', '跑通', '完整流程'],
+    tools: ['get_sku', 'query_costs', 'compute_margin', 'gather_brief_context', 'generate_brief', 'generate_image', 'generate_video', 'save_decision'],
     inputs: [
       { key: 'sku', label: 'SKU', type: 'sku', required: true },
     ],
@@ -220,6 +231,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '录成本',
     desc: '单笔录入或按工厂出厂价桥接，写库走审批 Gate',
     triggers: ['录成本', '加成本', '录入物流费', '出厂价重录'],
+    tools: ['record_cost', 'disable_cost_item', 'list_product_prices', 'query_costs', 'get_sku', 'compute_margin'],
     inputs: [
       { key: 'sku', label: 'SKU', type: 'sku', required: false, help: '选填，话里已带 SKU 可不选' },
       { key: 'desc', label: '怎么录', type: 'textarea', required: true, placeholder: '例：录物流费 5 块 / 用工厂出厂价重录' },
@@ -233,6 +245,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     name: '实时取数',
     desc: '此刻平台真值（5A/GMV/库存/排名…），只取数不分析（问已落库历史走「问个数」）',
     triggers: ['实时数据', '取数', '现在多少', '5A', '库存'],
+    tools: ['platform_auth_status', 'platform_list_endpoints', 'platform_fetch', 'platform_batch_fetch'],
     inputs: [
       { key: 'question', label: '要取什么', type: 'text', required: true, placeholder: '例：现在店铺 5A 人群各多少' },
     ],

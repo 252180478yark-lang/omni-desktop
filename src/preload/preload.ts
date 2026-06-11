@@ -28,6 +28,8 @@ import {
   IPC_TAB_SET_BOUNDS,
   IPC_RATE_MESSAGE,
   IPC_RATE_TOOL_CALL,
+  IPC_TOOL_CATALOG,
+  IPC_TOOL_EXEC,
   IPC_REPORT_BUG,
   IPC_LIST_BUGS,
   IPC_UPDATE_BUG,
@@ -69,6 +71,7 @@ import type {
   IpcDecideGateArg, IpcUploadFileArg, IpcTranscribeAudioArg, TranscribeResponse, AppSettings,
   TabInfo, IpcTabListResult,
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
+  IpcExecToolArg, ToolCatalogResult,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
@@ -146,6 +149,11 @@ const api = {
     ipcRenderer.invoke(IPC_RATE_MESSAGE, arg),
   rateToolCall: (arg: IpcRateToolCallArg): Promise<RateResponse> =>
     ipcRenderer.invoke(IPC_RATE_TOOL_CALL, arg),
+  // === 工具全集面板 (2026-06-12) ===
+  getToolCatalog: (): Promise<ToolCatalogResult> =>
+    ipcRenderer.invoke(IPC_TOOL_CATALOG),
+  execTool: (arg: IpcExecToolArg): Promise<Record<string, unknown>> =>
+    ipcRenderer.invoke(IPC_TOOL_EXEC, arg),
   // === Bug 记忆库 (2026-05-28 phase A+) ===
   reportBug: (arg: IpcReportBugArg): Promise<ReportBugResponse> =>
     ipcRenderer.invoke(IPC_REPORT_BUG, arg),

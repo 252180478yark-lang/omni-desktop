@@ -9,8 +9,8 @@
 // 已验证: list_skus(skus[].id/name) / pipeline_list_audience_records(records[].ordinal/name) /
 // pipeline_list_matrix_runs + pipeline_list_audience_runs(runs[].version/created_at/status) /
 // list_kbs(kbs[].name/kb_role) / list_bugs(bugs[].title) / list_proposals(proposals[].title)。
-// 未验证: pipeline_list_audience_portraits — KE 2026-06-12 还没上 (404 unknown_tool),
-// 先按契约挂上, 上线前 UI 回退手输, 上线后无改动自动可用。
+// pipeline_list_audience_portraits 2026-06-12 已上线并真调验证: 返回
+// portraits[].id/version/portrait_preview — 与下方 mapOptions 第一候选字段全中。
 
 export interface ParamOption { value: string; label: string }
 
@@ -68,8 +68,8 @@ export const PARAM_PROVIDERS: Record<string, ParamProvider> = {
         .filter((r) => r?.id)
         .map((r) => ({ value: String(r.id), label: `#${r.ordinal ?? '?'} ${r.name || r.id}` })),
   },
-  // ⚠ pipeline_list_audience_portraits KE 还没上 (2026-06-12 404) — 字段名按契约猜,
-  // portraits[]/records[] 两个容器名 + preview 三个候选字段都兜; 404 时 UI 回退手输
+  // 已验证 (2026-06-12 KE 上线后真调): portraits[].id/version/portrait_preview 命中第一候选;
+  // records[]/preview/audience_name 兜底分支保留防 KE 改返回结构
   portrait_id: {
     call: (v) => ({ tool: 'pipeline_list_audience_portraits', args: withSku(v) }),
     mapOptions: (b) => {

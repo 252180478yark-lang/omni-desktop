@@ -16,6 +16,13 @@ export interface SpawnOptions {
   disallowedTools?: string[]
   maxTurns?: number
   /**
+   * 主大脑模型/effort (2026-06-12): 显式传值 > settings(claudeModel/claudeEffort) > 不传
+   * (= 默认, 跟随订阅/终端 /model 设置)。claude --help 实查: --model <model> 收别名
+   * (fable/opus/sonnet) 或全名 (claude-fable-5); --effort <level> 收 low/medium/high/xhigh/max。
+   */
+  model?: string
+  effort?: string
+  /**
    * Bug 记忆库 phase A+ (2026-05-28): 拉 KE 未修 bug 摘要塞 --append-system-prompt
    * 让 Claude 主动避坑. 由调用方 (session-manager / orch) 在 spawn 前自己 fetch
    * 再传进来; runner 本身不发 HTTP 请求 (保持单职责).
@@ -113,6 +120,19 @@ export function buildSpawnArgs(opts: SpawnOptions): string[] {
   if (maxTurns > 0) {
     args.push('--max-turns', String(maxTurns))
   }
+  // 主大脑模型/effort：显式 opts > settings > 不传 (跟随订阅默认)。所有 spawn 入口
+  // (IPC send_prompt / http-server 远程 / resume-scheduler) 都经这里, 统一吃 settings。
+  let model = opts.model
+  let effort = opts.effort
+  if (model === undefined || effort === undefined) {
+    try {
+      const s = getSettings()
+      if (model === undefined) model = s.claudeModel || undefined
+      if (effort === undefined) effort = s.claudeEffort || undefined
+    } catch { /* settings 不可达 (单测无 electron) 就不传 — 跟随默认 */ }
+  }
+  if (model) args.push('--model', model)
+  if (effort) args.push('--effort', effort)
   // 路由硬规则(常驻) + Bug 记忆库未修 bug 摘要(动态) 一起塞 --append-system-prompt 让 Claude 守规则+避坑
   const appendParts = [ROUTING_DIRECTIVE, opts.appendSystemPrompt].filter(
     (s): s is string => !!s && s.length > 0,

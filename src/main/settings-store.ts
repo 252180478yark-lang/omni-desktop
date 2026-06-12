@@ -18,6 +18,9 @@ const defaults: AppSettings = {
   // 思考预算: 默认 0(关)。实测 Opus 4.8 headless 返回的 thinking 是加密的(明文为空只 signature),
   // 客户端看不到思维链原文 → 开了也白花 token。想让模型多想提质量(看不到过程)可设 >0。映射 MAX_THINKING_TOKENS。
   thinkingBudgetTokens: 0,
+  // 主大脑模型/effort: null = 默认 (跟随订阅); spawn 时传 --model / --effort
+  claudeModel: null,
+  claudeEffort: null,
   // 桌面两个 .bat 是 SoT, 不在 desktop 仓库重写
   omniStartScript: 'C:\\Users\\Administrator\\Desktop\\启动 omni.bat',
   omniStopScript: 'C:\\Users\\Administrator\\Desktop\\关闭 omni.bat',
@@ -53,6 +56,8 @@ export function getSettings(): AppSettings {
     orchToken: store.get('orchToken'),
     defaultProjectDir: store.get('defaultProjectDir'),
     thinkingBudgetTokens: store.get('thinkingBudgetTokens'),
+    claudeModel: store.get('claudeModel'),
+    claudeEffort: store.get('claudeEffort'),
     omniStartScript: store.get('omniStartScript'),
     omniStopScript: store.get('omniStopScript'),
     openTabs: store.get('openTabs'),

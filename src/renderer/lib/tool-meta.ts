@@ -78,6 +78,8 @@ export const TOOL_META: Record<string, ToolMeta> = {
   pipeline_get_audience_run: { zh: '看某次人群匹配', domain: '🔗 链路与投后' },
   pipeline_list_audience_records: { zh: '列人群卡片', domain: '🔗 链路与投后' },
   pipeline_get_audience_record: { zh: '看某张人群卡片', domain: '🔗 链路与投后' },
+  pipeline_list_audience_portraits: { zh: '列人群画像版本', domain: '🔗 链路与投后' },
+  pipeline_get_audience_portrait: { zh: '看某版人群画像', domain: '🔗 链路与投后' },
   pipeline_adopt: { zh: '采纳（挂下游）', domain: '🔗 链路与投后' },
   record_ad_metrics: { zh: '回传投放数据', domain: '🔗 链路与投后' },
   pipeline_get_asset_lineage: { zh: '素材反查全链路', domain: '🔗 链路与投后' },

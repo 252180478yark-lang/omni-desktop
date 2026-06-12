@@ -52,6 +52,14 @@ function ChatLayoutInner() {
   const [centerInitialTool, setCenterInitialTool] = useState<string | null>(null)
   // 原生分析界面 MVP (蓝图 §6, 2026-06-02): 分析视图覆盖主区 state
   const [analysisOpen, setAnalysisOpen] = useState(false)
+  // 主大脑模型/effort (2026-06-12): StatusBar 徽标用; 设置面板关掉后重读 (可能刚改过)
+  const [brain, setBrain] = useState<{ model: string | null; effort: string | null }>({ model: null, effort: null })
+  useEffect(() => {
+    if (settingsOpen) return
+    window.api.getSettings()
+      .then((s) => setBrain({ model: s.claudeModel || null, effort: s.claudeEffort || null }))
+      .catch(() => undefined)
+  }, [settingsOpen])
   const browserViewContainerRef = useRef<HTMLDivElement | null>(null)
   const { isAgentActive, activeTabId, init: initTabs, switchTab } = useTabStore()
 
@@ -258,7 +266,14 @@ function ChatLayoutInner() {
           <main className="flex-1 flex flex-col min-w-0 relative pb-28">
             {currentId ? (
               <>
-                <StatusBar stats={stats} status={status} sessionTitle={session?.title} />
+                <StatusBar
+                  stats={stats}
+                  status={status}
+                  sessionTitle={session?.title}
+                  brainModel={brain.model}
+                  brainEffort={brain.effort}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
                 <MessageStream
                   messages={messages}
                   status={status}

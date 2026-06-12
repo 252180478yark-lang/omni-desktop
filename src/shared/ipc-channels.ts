@@ -86,6 +86,13 @@ export const IPC_ANALYTICS_CONTENT_PRODUCTION = 'analytics:contentProduction'  /
 export const IPC_TOOL_CATALOG = 'tool-catalog'
 export const IPC_TOOL_EXEC = 'tool-exec'
 
+// === 工具模型配置面板 (2026-06-12) ===
+// 每个 LLM 工具内部调用哪个 provider/model, 转发 KE catalog/tool-models REST:
+// GET 全量 / PUT 覆盖单工具 / DELETE 恢复默认. 保存即热生效 (KE mtime 缓存).
+export const IPC_TOOL_MODELS_GET = 'tool-models:get'
+export const IPC_TOOL_MODELS_PUT = 'tool-models:put'
+export const IPC_TOOL_MODELS_DELETE = 'tool-models:delete'
+
 // === 经济账（BI 第 4 面，2026-06-11） ===
 // 取数走 pg 直查 accounting schema (economics-queries.ts), 员工口径 (visibility
 // public+shared 硬编码), 真实成本只走聊天 MCP tool. 全 fail-open.

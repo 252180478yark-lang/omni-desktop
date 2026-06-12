@@ -34,6 +34,9 @@ import {
   IPC_RATE_TOOL_CALL,
   IPC_TOOL_CATALOG,
   IPC_TOOL_EXEC,
+  IPC_TOOL_MODELS_GET,
+  IPC_TOOL_MODELS_PUT,
+  IPC_TOOL_MODELS_DELETE,
   IPC_REPORT_BUG,
   IPC_LIST_BUGS,
   IPC_UPDATE_BUG,
@@ -76,6 +79,7 @@ import type {
   IpcTabCreateArg, IpcTabCloseArg, IpcTabSwitchArg, IpcTabSetPathArg, IpcTabSetBoundsArg,
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse, IpcTranscribeAudioArg, TranscribeResponse,
   IpcExecToolArg, ToolCatalogResult,
+  ToolModelsResult, IpcPutToolModelArg, ToolModelMutateResult,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
@@ -871,6 +875,77 @@ export function registerIpcHandlers(): void {
       clearTimeout(timer)
     }
   }))
+
+  // === 工具模型配置面板 (2026-06-12) ===
+  //
+  // 每个 LLM 工具内部调用哪个 provider/model, 转发 KE catalog REST:
+  // - GET    /api/v1/mcp/catalog/tool-models              全量 (tools/default/providers)
+  // - PUT    /api/v1/mcp/catalog/tool-models              覆盖单工具 {tool_name, provider, model, ...}
+  // - DELETE /api/v1/mcp/catalog/tool-models/{tool_name}  恢复默认
+  // 保存即热生效 (KE mtime 缓存, 无需重启). KE 不可达返 ok:false 不抛.
+  ipcMain.handle(IPC_TOOL_MODELS_GET, wrapHandler(IPC_TOOL_MODELS_GET, async (): Promise<ToolModelsResult> => {
+    const base = getSettings().omniKeUrl
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 10_000)
+    try {
+      const resp = await fetch(`${base}/api/v1/mcp/catalog/tool-models`, { signal: ac.signal })
+      const data = await resp.json().catch(() => ({}))
+      if (!resp.ok) {
+        return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+      }
+      return data as ToolModelsResult
+    } catch (e) {
+      return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+    } finally {
+      clearTimeout(timer)
+    }
+  }))
+
+  ipcMain.handle(IPC_TOOL_MODELS_PUT, wrapHandler(IPC_TOOL_MODELS_PUT,
+    async (_e, arg: IpcPutToolModelArg): Promise<ToolModelMutateResult> => {
+      const base = getSettings().omniKeUrl
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 10_000)
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/catalog/tool-models`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(arg),
+          signal: ac.signal,
+        })
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+        }
+        return data as ToolModelMutateResult
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+      } finally {
+        clearTimeout(timer)
+      }
+    }))
+
+  ipcMain.handle(IPC_TOOL_MODELS_DELETE, wrapHandler(IPC_TOOL_MODELS_DELETE,
+    async (_e, arg: { tool_name: string }): Promise<ToolModelMutateResult> => {
+      const base = getSettings().omniKeUrl
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 10_000)
+      try {
+        const resp = await fetch(`${base}/api/v1/mcp/catalog/tool-models/${encodeURIComponent(arg.tool_name)}`, {
+          method: 'DELETE',
+          signal: ac.signal,
+        })
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          return { ok: false, error: (data as { error?: string }).error || `http_${resp.status}`, detail: JSON.stringify(data).slice(0, 500) }
+        }
+        return data as ToolModelMutateResult
+      } catch (e) {
+        return { ok: false, error: 'ke_unreachable', detail: (e as Error).message }
+      } finally {
+        clearTimeout(timer)
+      }
+    }))
 
   // chat:transcribe_audio — 本地语音转文字（桌面录音 webm → KE faster-whisper → 文字填输入框）
   // KE 不可达/转写失败返 {ok:false}，renderer 提示老板手打，不崩。转写慢(medium CPU 数秒)，不设超时。

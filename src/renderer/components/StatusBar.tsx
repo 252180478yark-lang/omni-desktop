@@ -1,4 +1,4 @@
-import { DollarSign, Clock, Wrench, ArrowDownUp } from 'lucide-react'
+import { DollarSign, Clock, Wrench, ArrowDownUp, Brain } from 'lucide-react'
 import type { AgentStatus, SessionStats } from '@/hooks/useAgentChat'
 import { cn } from '@/lib/cn'
 
@@ -6,6 +6,10 @@ interface Props {
   stats: SessionStats
   status: AgentStatus
   sessionTitle?: string | null
+  // 主大脑模型/effort (2026-06-12): settings 里非默认时显示小徽标, 点击打开设置
+  brainModel?: string | null
+  brainEffort?: string | null
+  onOpenSettings?: () => void
 }
 
 const STATUS_LABEL: Record<AgentStatus, string> = {
@@ -44,12 +48,21 @@ function formatTokens(n: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`
 }
 
+/** 模型名缩写: 'claude-fable-5' → 'fable-5' (徽标紧凑) */
+function shortModel(model: string): string {
+  return model.replace(/^claude-/, '')
+}
+
 /**
  * 切片 3: 顶部 36px sticky 状态栏
  * 显示 session 标题 + 状态指示点 + 累计 cost/latency/tokens/tool calls
+ * + 主大脑模型徽标 (settings 非默认时, 点击开设置)
  */
-export function StatusBar({ stats, status, sessionTitle }: Props) {
+export function StatusBar({ stats, status, sessionTitle, brainModel, brainEffort, onOpenSettings }: Props) {
   const hasUsage = stats.totalTurns > 0
+  const brainBadge = brainModel || brainEffort
+    ? [brainModel ? shortModel(brainModel) : null, brainEffort].filter(Boolean).join(' · ')
+    : null
   return (
     <div className="h-9 px-4 flex items-center gap-3 border-b border-claude-border dark:border-claude-borderDark bg-claude-bgSoft/80 dark:bg-claude-bgSoftDark/80 backdrop-blur-sm text-xs select-none shrink-0">
       {/* 标题 + 状态点 */}
@@ -65,6 +78,22 @@ export function StatusBar({ stats, status, sessionTitle }: Props) {
               {sessionTitle}
             </span>
           </>
+        )}
+        {brainBadge && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={`主大脑：${brainModel || '默认模型'}${brainEffort ? ` · effort ${brainEffort}` : ''}（点击打开设置）`}
+            className={cn(
+              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full shrink-0',
+              'text-[10px] font-mono',
+              'bg-claude-accent/10 text-claude-accent dark:text-claude-accentDark',
+              'border border-claude-accent/30 hover:bg-claude-accent/20 transition-colors',
+            )}
+          >
+            <Brain className="w-3 h-3" />
+            {brainBadge}
+          </button>
         )}
       </div>
 

@@ -484,6 +484,10 @@ export interface PlatformAuthStatusResult {
   error?: string
 }
 
+// === 主大脑模型/effort (2026-06-12) ===
+// claude CLI --effort 实查支持的 5 档 (claude --help: low/medium/high/xhigh/max)
+export type ClaudeEffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 // === W5-C settings ===
 export interface AppSettings {
   claudeCliPath: string | null
@@ -510,6 +514,10 @@ export interface AppSettings {
   // (明文为空、只有 signature) → 客户端看不到思维链原文; 所以开了纯白花 token。
   // >0 = 让模型多想提质量(过程仍看不到); 映射 MAX_THINKING_TOKENS (用户已显式设 env 则尊重不覆盖)。
   thinkingBudgetTokens: number
+  // === 主大脑模型/effort (2026-06-12): spawn claude CLI 传 --model / --effort ===
+  // null = 默认 (跟随订阅 / 终端 /model 设置)。改了下一次 spawn (下一条消息/新会话) 生效。
+  claudeModel: string | null
+  claudeEffort: ClaudeEffortLevel | null
   // === omni 服务起停脚本 (.bat) 路径 ===
   // 桌面已有"启动 omni.bat"/"关闭 omni.bat" 是 SoT, 不在 desktop 仓库重写
   omniStartScript: string
@@ -1000,3 +1008,41 @@ export interface ToolCatalogResult {
 }
 
 export interface IpcExecToolArg { tool_name: string; args: Record<string, unknown> }
+
+// === 工具模型配置面板 (2026-06-12) ===
+// KE /api/v1/mcp/catalog/tool-models: 每个 LLM 工具内部调用哪个 provider/model。
+// PUT 保存即热生效 (KE mtime 缓存, 无需重启); 不影响主大脑 (claude CLI --model)。
+export interface ToolModelEntry {
+  name: string
+  provider: string
+  model: string
+  temperature?: number | null
+  max_tokens?: number | null
+  overridden: boolean
+}
+export interface ToolModelProviderInfo {
+  name: string
+  api_key_set: boolean
+  default_chat_model?: string | null
+}
+export interface ToolModelsResult {
+  ok: boolean
+  tools?: ToolModelEntry[]
+  default?: { provider: string; model: string; temperature?: number | null }
+  providers?: ToolModelProviderInfo[]
+  error?: string
+  detail?: string
+}
+export interface IpcPutToolModelArg {
+  tool_name: string
+  provider: string
+  model: string
+  temperature?: number
+  max_tokens?: number
+}
+export interface ToolModelMutateResult {
+  ok: boolean
+  effective?: Record<string, unknown>
+  error?: string
+  detail?: string
+}

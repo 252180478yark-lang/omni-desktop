@@ -30,6 +30,9 @@ import {
   IPC_RATE_TOOL_CALL,
   IPC_TOOL_CATALOG,
   IPC_TOOL_EXEC,
+  IPC_TOOL_MODELS_GET,
+  IPC_TOOL_MODELS_PUT,
+  IPC_TOOL_MODELS_DELETE,
   IPC_REPORT_BUG,
   IPC_LIST_BUGS,
   IPC_UPDATE_BUG,
@@ -72,6 +75,7 @@ import type {
   TabInfo, IpcTabListResult,
   IpcRateMessageArg, IpcRateToolCallArg, RateResponse,
   IpcExecToolArg, ToolCatalogResult,
+  ToolModelsResult, IpcPutToolModelArg, ToolModelMutateResult,
   IpcReportBugArg, IpcListBugsArg, IpcUpdateBugArg,
   ReportBugResponse, ListBugsResponse, UpdateBugResponse,
   IpcAnalyticsGlobalHealthArg, IpcAnalyticsAnomaliesArg, IpcAnalyticsDrilldownArg,
@@ -154,6 +158,13 @@ const api = {
     ipcRenderer.invoke(IPC_TOOL_CATALOG),
   execTool: (arg: IpcExecToolArg): Promise<Record<string, unknown>> =>
     ipcRenderer.invoke(IPC_TOOL_EXEC, arg),
+  // === 工具模型配置面板 (2026-06-12): 工具内部 LLM 的 provider/model, 保存即热生效 ===
+  getToolModels: (): Promise<ToolModelsResult> =>
+    ipcRenderer.invoke(IPC_TOOL_MODELS_GET),
+  putToolModel: (arg: IpcPutToolModelArg): Promise<ToolModelMutateResult> =>
+    ipcRenderer.invoke(IPC_TOOL_MODELS_PUT, arg),
+  deleteToolModel: (toolName: string): Promise<ToolModelMutateResult> =>
+    ipcRenderer.invoke(IPC_TOOL_MODELS_DELETE, { tool_name: toolName }),
   // === Bug 记忆库 (2026-05-28 phase A+) ===
   reportBug: (arg: IpcReportBugArg): Promise<ReportBugResponse> =>
     ipcRenderer.invoke(IPC_REPORT_BUG, arg),

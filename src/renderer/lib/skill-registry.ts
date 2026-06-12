@@ -284,6 +284,59 @@ export const SKILL_REGISTRY: SkillDef[] = [
     buildPrompt: (v) => `出一份综合经营分析（face=${t(v, 'face')}，要叙事版 polish）`,
   },
   {
+    id: 'generate_audience_portrait',
+    kind: 'tool',
+    group: '快捷工具',
+    name: '人群画像（生活状态）',
+    desc: 'step 3.5：对选中人群出生活状态画像+卖点重构+情绪触点（每句带 [KB:]/🧠/⚠️ 可信度标记，防臆想）',
+    triggers: ['人群画像', '生活状态', '深挖人群', '画像'],
+    tools: ['generate_audience_portrait'],
+    inputs: [
+      { key: 'sku', label: 'SKU', type: 'sku', required: true },
+      { key: 'audience', label: '人群名', type: 'text', required: false, placeholder: '选填，不填则用该 SKU 最近选中/采纳的人群' },
+      { key: 'extra', label: '额外要求', type: 'textarea', required: false, placeholder: '选填，例：重点写她周末的状态' },
+    ],
+    buildPrompt: (v) => {
+      let p = `给 ${t(v, 'sku')} `
+      p += t(v, 'audience') ? `的人群「${t(v, 'audience')}」` : '最近选中的人群'
+      p += '出生活状态画像（generate_audience_portrait）'
+      if (t(v, 'extra')) p += `，要求：${t(v, 'extra')}`
+      return p
+    },
+    stepNote: '约 2 分钟（四路 KB 召回 + pro 模型）；没跑过 step 3 人群匹配会提示先跑',
+  },
+  {
+    id: 'generate_director_brief',
+    kind: 'tool',
+    group: '快捷工具',
+    name: '编导 Brief（含 AI 出片提示词）',
+    desc: 'step 3.6：基于画像出「今天拍什么」编导备忘录 + 算法信号三向量 + 一大段 Seedance 中文出片提示词',
+    triggers: ['编导', 'brief', '拍摄备忘', '出片提示词', '拍什么'],
+    tools: ['generate_director_brief'],
+    inputs: [
+      { key: 'sku', label: 'SKU', type: 'sku', required: true },
+      { key: 'idea', label: '想拍的事', type: 'text', required: false, placeholder: '选填，例：闺女给妈寄酱油（不填 AI 从画像场景库自选）' },
+      {
+        key: 'model', label: '出片模型', type: 'select', required: false,
+        options: [
+          { value: 'seedance', label: 'Seedance 2.0（默认·中文整段）' },
+          { value: 'veo', label: 'Google Veo（英文）' },
+          { value: 'jimeng', label: '即梦' },
+          { value: 'generic', label: '通用' },
+        ],
+      },
+      { key: 'extra', label: '额外要求', type: 'textarea', required: false },
+    ],
+    buildPrompt: (v) => {
+      let p = `给 ${t(v, 'sku')} 最新的人群画像出编导 brief（generate_director_brief）`
+      if (t(v, 'idea')) p += `，想拍：${t(v, 'idea')}`
+      if (t(v, 'model') && t(v, 'model') !== 'seedance') p += `，出片模型用 ${t(v, 'model')}`
+      if (t(v, 'extra')) p += `，要求：${t(v, 'extra')}`
+      return p
+    },
+    stepNote: '约 1-3 分钟；没有画像会先提示跑 3.5',
+  },
+  {
     id: 'compute_margin',
     kind: 'tool',
     group: '快捷工具',

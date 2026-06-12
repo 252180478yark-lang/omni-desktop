@@ -226,6 +226,15 @@ export function streamRunnerToAll(runner: ClaudeRunner, sessionId: string): void
         tokens: { input: usage?.input_tokens || 0, output: usage?.output_tokens || 0 },
       })
       updateSessionStats(sessionId, chunk).catch(() => undefined)
+      // L0-2 成本闸：会话成本回传 KE 落 mcp.monthly_spend（与 web ws-handler 对称，fire-and-forget）
+      const costUsd = chunk.total_cost_usd || 0
+      if (costUsd > 0) {
+        fetch(`${getSettings().omniKeUrl}/api/v1/mcp/spend/record`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ total_cost_usd: costUsd, session_id: sessionId, client: 'desktop' }),
+        }).catch((e) => console.warn('[spend record] failed:', (e as Error)?.message))
+      }
     }
   })
   runner.on('stderr', (data: string) => {

@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   X, RefreshCw, Search, Lock, Loader2, Copy, Check, Play, Wrench, Sparkles,
-  ChevronDown, ChevronRight, AlertTriangle, Info, Send,
+  ChevronDown, ChevronRight, AlertTriangle, Info, Send, Plus, Archive, Puzzle,
 } from 'lucide-react'
 import type { AnalyticsDimensionsResult, ToolCatalogEntry } from '@shared/types'
 import { cn } from '@/lib/cn'
 import { SKILL_REGISTRY, type SkillDef } from '@/lib/skill-registry'
 import { TOOL_META, DOMAIN_ORDER } from '@/lib/tool-meta'
+import { PARAM_PROVIDERS, SMART_PARAM_EXCLUDE } from '@/lib/param-providers'
 import { SkillInputField } from './SkillInputField'
+import { SmartParamInput } from './SmartParamInput'
 import { ToolFeedback } from './ToolFeedback'
 
 /**
@@ -46,6 +48,15 @@ import { ToolFeedback } from './ToolFeedback'
  * 数据流: window.api.getToolCatalog() → KE GET /api/v1/mcp/catalog/tools (打开时
  * 拉一次, 「刷新」重拉); 执行 window.api.execTool() → POST catalog/exec (main 侧
  * 420s 超时, LLM 长工具最长 ~6 分钟). 非 2xx body 透传, 前端红底显 error+hint.
+ *
+ * 菜单 v3 (2026-06-12):
+ *   - TOOL_META.hidden=true 的工具 (旧链 generate_brief/generate_image/generate_video)
+ *     从列表和搜索下架 — KE 保留可调 (skill 内部/SOP chips 跳转仍能打开右栏表单)
+ *   - catalog 自动表单 ID 类参数 → 智能下拉 (PARAM_PROVIDERS + SmartParamInput:
+ *     焦点懒加载 catalog/exec + 输入过滤 + 手动输入逃生口 + 失败/空回退手输)
+ *   - 「🧩 我的 SOP」域: 打开中心时并行 exec sop_list_custom; 条目同多步 SOP 渲染
+ *     (紫 badge); 详情页「本次对象/要求」+ 发送到对话 + 归档 (sop_archive_custom);
+ *     域顶固定「➕ 自建 SOP」卡 → 需求描述 → 发对话让 AI 拟稿 (说"存"才 sop_save_custom)
  */
 
 interface Props {
@@ -62,7 +73,28 @@ interface Props {
 type Selection =
   | { type: 'skill'; id: string }
   | { type: 'tool'; name: string }
+  | { type: 'customSop'; id: string }
+  | { type: 'sopBuilder' }
   | null
+
+// === 「🧩 我的 SOP」(菜单 v3, 2026-06-12) ===
+// 老板自建 SOP 存 KE (sop_save_custom 由对话里 AI 拟稿后落库), 这里经 catalog/exec:
+// - sop_list_custom {} → {ok, count, sops:[...]} 打开中心时并行拉
+// - sop_archive_custom {sop_id} → {ok} 归档 (confirm 后调 + 刷新)
+const MY_SOP_DOMAIN = '🧩 我的 SOP'
+
+interface CustomSopStep { order: number; tool: string; note?: string; pause?: boolean }
+interface CustomSop {
+  id: string
+  name: string
+  description?: string
+  domain?: string
+  steps?: CustomSopStep[]
+  sop_md?: string
+  status?: string
+  version?: number
+  updated_at?: string
+}
 
 /** registry 业务域 (无 emoji 旧值) → tool-meta DOMAIN_ORDER 统一域 */
 const REGISTRY_DOMAIN_MAP: Record<string, string> = {
@@ -106,6 +138,10 @@ interface UnifiedGroup {
   sops: SkillDef[]
   /** 单步条目 (按 TOOL_META 声明顺序) */
   singles: SingleRow[]
+  /** 老板自建 SOP (仅 🧩 我的 SOP 域; KE sop_list_custom 拉的) */
+  customSops: CustomSop[]
+  /** 域顶部固定「➕ 自建 SOP」卡 (仅 🧩 我的 SOP 域) */
+  showSopBuilder: boolean
 }
 
 type FieldKind = 'string' | 'textarea' | 'number' | 'boolean' | 'json'
@@ -204,6 +240,17 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
   // SKU 下拉数据: 选中带 sku 输入的条目时拉一次; 失败时下次选中再试 (仿 SkillSuggestCard)
   const [dims, setDims] = useState<AnalyticsDimensionsResult | null>(null)
 
+  // 「🧩 我的 SOP」: 打开中心时与 catalog 并行拉; KE 还没上 sop_list_custom 时
+  // 域里显示错误行 + 重试, 不阻塞其他域
+  const [customSops, setCustomSops] = useState<CustomSop[] | null>(null)
+  const [sopsLoading, setSopsLoading] = useState(false)
+  const [sopsError, setSopsError] = useState<string | null>(null)
+  // 自定义 SOP 详情页「本次对象/要求」+ 归档态; 自建表单需求描述
+  const [sopContext, setSopContext] = useState('')
+  const [archiving, setArchiving] = useState(false)
+  const [archiveError, setArchiveError] = useState<string | null>(null)
+  const [builderDesc, setBuilderDesc] = useState('')
+
   const leftListRef = useRef<HTMLDivElement | null>(null)
 
   const refresh = async () => {
@@ -223,10 +270,29 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
     }
   }
 
-  // 打开时拉一次 (已有缓存不重拉, 「刷新」按钮可强制)
+  const refreshCustomSops = async () => {
+    setSopsLoading(true)
+    setSopsError(null)
+    try {
+      const resp = await window.api.execTool({ tool_name: 'sop_list_custom', args: {} })
+      const body = resp as { ok?: boolean; sops?: CustomSop[]; error?: string } | null
+      if (body && body.ok !== false && Array.isArray(body.sops)) {
+        setCustomSops(body.sops)
+      } else {
+        setSopsError(String(body?.error || 'unknown'))
+      }
+    } catch (e) {
+      setSopsError((e as Error).message)
+    } finally {
+      setSopsLoading(false)
+    }
+  }
+
+  // 打开时拉一次 (已有缓存不重拉, 「刷新」按钮可强制); 我的 SOP 并行拉
   useEffect(() => {
     if (!open) return
     if (tools === null && !loading) void refresh()
+    if (customSops === null && !sopsLoading) void refreshCustomSops()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -263,6 +329,17 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
     () => (selection?.type === 'skill' ? SKILL_REGISTRY.find((s) => s.id === selection.id) || null : null),
     [selection],
   )
+  const selectedCustomSop = useMemo(
+    () => (selection?.type === 'customSop' ? (customSops || []).find((s) => s.id === selection.id) || null : null),
+    [selection, customSops],
+  )
+  const isSopBuilder = selection?.type === 'sopBuilder'
+
+  // 选中自定义 SOP 变化 → 重置「本次对象/要求」+ 归档错误
+  useEffect(() => {
+    setSopContext('')
+    setArchiveError(null)
+  }, [selectedCustomSop?.id])
 
   // 选中 catalog 工具变化 → 重置工具表单/结果
   useEffect(() => {
@@ -322,6 +399,7 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
     }
     for (const t of tools || []) {
       if (FACADE_IDS.has(t.name)) continue  // 门面顶替, catalog 条目隐藏 (去重)
+      if (TOOL_META[t.name]?.hidden) continue  // 旧链下架: 列表和搜索都不出现 (KE 保留可调)
       const zh = zhNameOf(t)
       if (!matchTool(t, zh)) continue
       push(singleMap, TOOL_META[t.name]?.domain || '其他', {
@@ -331,6 +409,13 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
       })
     }
 
+    // 🧩 我的 SOP: 自建卡常驻域顶 (搜索时按关键词显隐), 自建 SOP 按 name/desc/steps 工具名搜
+    const matchCustomSop = (s: CustomSop) =>
+      !q || `${s.name} ${s.description || ''} ${(s.steps || []).map((st) => st.tool).join(' ')} 我的sop 自定义`
+        .toLowerCase().includes(q)
+    const mySops = (customSops || []).filter(matchCustomSop)
+    const showBuilder = !q || '➕ 自建 sop 新建 自定义 我的 流程'.includes(q)
+
     return DOMAIN_ORDER
       .map((domain) => ({
         domain: domain as string,
@@ -338,13 +423,16 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
         singles: (singleMap.get(domain) || [])
           .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key))
           .map((x) => x.row),
+        customSops: domain === MY_SOP_DOMAIN ? mySops : [],
+        showSopBuilder: domain === MY_SOP_DOMAIN && showBuilder,
       }))
-      .filter((g) => g.sops.length + g.singles.length > 0)
-  }, [tools, q])
+      .filter((g) => g.sops.length + g.singles.length + g.customSops.length > 0 || g.showSopBuilder)
+  }, [tools, customSops, q])
 
-  // header 计数 (不受搜索影响): SOP = registry 非门面条目; 单步 = 门面 + 可见 catalog 工具
+  // header 计数 (不受搜索影响): SOP = registry 非门面条目; 单步 = 门面 + 可见 catalog 工具 (hidden 不计)
   const sopTotal = SKILL_REGISTRY.filter((s) => !FACADE_IDS.has(s.id)).length
-  const singleTotal = FACADE_IDS.size + (tools?.filter((t) => !FACADE_IDS.has(t.name)).length ?? 0)
+  const singleTotal = FACADE_IDS.size
+    + (tools?.filter((t) => !FACADE_IDS.has(t.name) && !TOOL_META[t.name]?.hidden).length ?? 0)
 
   if (!open) return null
 
@@ -389,7 +477,14 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
         if (Number.isNaN(n)) { errors[key] = '不是合法数字'; continue }
         args[key] = n
       } else if (kind === 'json') {
-        try { args[key] = JSON.parse(raw) } catch { errors[key] = 'JSON 解析失败，检查引号/逗号' }
+        try { args[key] = JSON.parse(raw) } catch {
+          // 智能下拉多选 (kb_ids) 逗号拼的 id 串 → 拆回字符串数组; 其余照旧报错
+          if (PARAM_PROVIDERS[key]?.multi) {
+            args[key] = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean)
+          } else {
+            errors[key] = 'JSON 解析失败，检查引号/逗号'
+          }
+        }
       } else {
         args[key] = raw
       }
@@ -437,6 +532,53 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     } catch { /* 剪贴板不可用忽略 */ }
+  }
+
+  // === 「🧩 我的 SOP」动作 ===
+  // 详情页「发送到对话」: 让 chat 里的 claude 自己调 sop_list_custom 取 sop_md 照步骤走
+  const sendCustomSop = () => {
+    if (!selectedCustomSop) return
+    const ctx = sopContext.trim() || '（无补充）'
+    onSendToChat(
+      `按我存的自定义 SOP《${selectedCustomSop.name}》执行：先调 sop_list_custom 取它的 sop_md，照步骤走，每步停下等我反馈。本次：${ctx}`,
+    )
+  }
+
+  const archiveCustomSop = async () => {
+    if (!selectedCustomSop || archiving) return
+    if (!window.confirm(`归档《${selectedCustomSop.name}》？归档后从「我的 SOP」列表消失`)) return
+    setArchiving(true)
+    setArchiveError(null)
+    try {
+      const resp = await window.api.execTool({
+        tool_name: 'sop_archive_custom',
+        args: { sop_id: selectedCustomSop.id },
+      })
+      if (resp && (resp as { ok?: boolean }).ok !== false) {
+        setSelection(null)
+        await refreshCustomSops()
+      } else {
+        setArchiveError(String((resp as { error?: string })?.error || 'unknown'))
+      }
+    } catch (e) {
+      setArchiveError((e as Error).message)
+    } finally {
+      setArchiving(false)
+    }
+  }
+
+  // 「➕ 自建 SOP」: 需求描述 → 发对话让 AI 拟稿 (拟好老板说"存"才落 sop_save_custom)
+  const sendSopBuilder = () => {
+    const desc = builderDesc.trim()
+    if (!desc) return
+    onSendToChat(`我要自建一个 SOP。需求：${desc}
+
+请按这个流程：
+1. 先 sop_list_custom 看有没有相近的（有就建议改造）
+2. 对照工具目录把需求拆成步骤：每步用哪个现成工具、传什么参数、要不要停下等我确认
+3. 某步现有工具干不了 → 明确说"这步需要造新工具：建议名/输入/输出"，先用最接近工具或人工步骤占位（造工具的活我会拿到终端开发会话去做）
+4. 把草稿（名称/一句话说明/步骤表/完整 SOP 正文）发我看，我会让你改
+5. 我说"存"再调 sop_save_custom（steps 每项 {order, tool, note, pause:true}），存完告诉我去「技能与工具中心→我的 SOP」刷新可见`)
   }
 
   const requiredKeys = new Set(selectedTool?.input_schema?.required || [])
@@ -499,12 +641,13 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
             技能与工具中心
           </h2>
           <span className="text-[11px] text-claude-textWeak dark:text-claude-textWeakDark">
-            {sopTotal} 个多步 SOP + {tools ? singleTotal : '…'} 个单步，按业务域分组
+            {sopTotal} 个多步 SOP + {tools ? singleTotal : '…'} 个单步
+            {customSops && customSops.length > 0 ? ` + ${customSops.length} 个我的 SOP` : ''}，按业务域分组
           </span>
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
-              onClick={() => { void refresh() }}
+              onClick={() => { void refresh(); void refreshCustomSops() }}
               disabled={loading}
               className={cn(
                 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-claude-sm text-[11px]',
@@ -571,9 +714,79 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
                 const isCollapsed = collapsed[key] === true && !q
                 return (
                   <div key={g.domain}>
-                    {groupHeaderBtn(key, g.domain, g.sops.length + g.singles.length)}
+                    {groupHeaderBtn(key, g.domain, g.sops.length + g.singles.length + g.customSops.length + (g.showSopBuilder ? 1 : 0))}
                     {!isCollapsed && (
                       <div className="flex flex-col gap-0.5">
+                        {/* --- 🧩 我的 SOP: 域顶固定「➕ 自建 SOP」卡 + 自建条目 --- */}
+                        {g.showSopBuilder && (
+                          <button
+                            type="button"
+                            data-row="sop-builder"
+                            onClick={() => setSelection({ type: 'sopBuilder' })}
+                            className={cn(
+                              rowBase(isSopBuilder),
+                              'border border-dashed border-purple-500/40',
+                            )}
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <Plus className="w-3.5 h-3.5 shrink-0 text-purple-700 dark:text-purple-300" />
+                              <span className={cn(
+                                'text-xs font-medium',
+                                isSopBuilder
+                                  ? 'text-claude-accent dark:text-claude-accentDark'
+                                  : 'text-claude-text dark:text-claude-textDark',
+                              )}>
+                                自建 SOP
+                              </span>
+                            </span>
+                            <span className="block mt-0.5 text-[11px] leading-snug text-claude-textSoft dark:text-claude-textSoftDark">
+                              说人话描述流程 → AI 拟一版 → 你说"存"落库，下次直接点着用
+                            </span>
+                          </button>
+                        )}
+                        {g.domain === MY_SOP_DOMAIN && sopsLoading && customSops === null && (
+                          <div className="flex items-center gap-2 px-2 py-1.5 text-[11px] text-claude-textWeak dark:text-claude-textWeakDark">
+                            <Loader2 className="w-3 h-3 animate-spin" /> 拉取我的 SOP…
+                          </div>
+                        )}
+                        {g.domain === MY_SOP_DOMAIN && sopsError && !sopsLoading && (
+                          <div className="mx-1 px-2 py-1.5 rounded-claude-sm text-[10.5px] bg-claude-error/10 border border-claude-error/40 text-claude-error break-all">
+                            我的 SOP 拉取失败：{sopsError}
+                            <button type="button" onClick={() => { void refreshCustomSops() }} className="ml-1 underline">重试</button>
+                          </div>
+                        )}
+                        {g.customSops.map((s) => {
+                          const active = selection?.type === 'customSop' && selection.id === s.id
+                          return (
+                            <button
+                              key={s.id}
+                              type="button"
+                              data-row={`csop:${s.id}`}
+                              onClick={() => setSelection({ type: 'customSop', id: s.id })}
+                              className={rowBase(active)}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <span className={cn(
+                                  'text-xs font-medium truncate',
+                                  active
+                                    ? 'text-claude-accent dark:text-claude-accentDark'
+                                    : 'text-claude-text dark:text-claude-textDark',
+                                )}>
+                                  {s.name}
+                                </span>
+                                <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-500/15 text-purple-700 dark:text-purple-300">
+                                  我的 SOP
+                                </span>
+                              </span>
+                              {/* name/description 常显 (同多步 SOP) */}
+                              {s.description && (
+                                <span className="block mt-0.5 text-[11px] leading-snug line-clamp-2 text-claude-textSoft dark:text-claude-textSoftDark">
+                                  {s.description}
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
                         {g.sops.map((s) => {
                           const active = selection?.type === 'skill' && selection.id === s.id
                           return (
@@ -833,6 +1046,213 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
                   发送到对话
                 </button>
               </div>
+            ) : selectedCustomSop ? (
+              /* ---- 🧩 自定义 SOP 详情: 步骤 chips + 本次要求 + 发送到对话 + 归档 ---- */
+              <div className="p-5 space-y-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Puzzle className="w-4 h-4 shrink-0 text-purple-700 dark:text-purple-300" />
+                  <span className="text-sm font-semibold text-claude-text dark:text-claude-textDark">
+                    {selectedCustomSop.name}
+                  </span>
+                  <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-500/15 text-purple-700 dark:text-purple-300">
+                    我的 SOP
+                  </span>
+                  {selectedCustomSop.version != null && (
+                    <span className={cn(
+                      'px-1.5 py-0.5 rounded text-[10px] font-mono',
+                      'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+                      'text-claude-textWeak dark:text-claude-textWeakDark',
+                    )}>
+                      v{selectedCustomSop.version}
+                    </span>
+                  )}
+                </div>
+                {selectedCustomSop.description && (
+                  <p className="text-xs text-claude-textSoft dark:text-claude-textSoftDark">
+                    {selectedCustomSop.description}
+                  </p>
+                )}
+                {selectedCustomSop.updated_at && (
+                  <p className="text-[10.5px] text-claude-textWeak dark:text-claude-textWeakDark">
+                    更新于 {selectedCustomSop.updated_at.slice(0, 16).replace('T', ' ')}
+                  </p>
+                )}
+
+                {/* 「由 N 个工具组合」: 按 steps 顺序显示 tool+note (chip 点击跳对应单步条目) */}
+                {(selectedCustomSop.steps || []).length > 0 && (
+                  <div className={cn(
+                    'px-2.5 py-2 rounded-claude-sm',
+                    'bg-purple-500/5 border border-purple-500/25',
+                  )}>
+                    <div className="text-xs font-semibold mb-1.5 text-purple-700 dark:text-purple-300">
+                      由 {(selectedCustomSop.steps || []).length} 个工具组合：
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {[...(selectedCustomSop.steps || [])]
+                        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+                        .map((st, i) => {
+                          // 步骤可能是人工占位/还没造的工具 → 不可点 (点了也没单步条目可跳)
+                          const known = FACADE_IDS.has(st.tool) || (tools || []).some((t) => t.name === st.tool)
+                          const chipCls = cn(
+                            'px-1.5 py-0.5 rounded text-[10px] transition-colors shrink-0',
+                            'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+                            'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+                            'text-claude-textSoft dark:text-claude-textSoftDark',
+                          )
+                          return (
+                            <div key={`${st.order}-${st.tool}-${i}`} className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark w-4 text-right shrink-0">
+                                {st.order ?? i + 1}.
+                              </span>
+                              {known ? (
+                                <button
+                                  type="button"
+                                  title={`${st.tool} — 点击跳到对应单步条目（可单独执行）`}
+                                  onClick={() => jumpToTool(st.tool)}
+                                  className={cn(
+                                    chipCls,
+                                    'hover:text-claude-accent dark:hover:text-claude-accentDark',
+                                    'hover:border-claude-accent dark:hover:border-claude-accentDark',
+                                  )}
+                                >
+                                  {TOOL_META[st.tool]?.zh || st.tool}
+                                </button>
+                              ) : (
+                                <span title={`${st.tool} — 不在工具目录（人工步骤/待造工具）`} className={chipCls}>
+                                  {TOOL_META[st.tool]?.zh || st.tool}
+                                </span>
+                              )}
+                              {st.note && (
+                                <span className="text-[10.5px] text-claude-textWeak dark:text-claude-textWeakDark min-w-0 truncate">
+                                  {st.note}
+                                </span>
+                              )}
+                            </div>
+                          )
+                        })}
+                    </div>
+                  </div>
+                )}
+
+                {selectedCustomSop.sop_md && (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-claude-textSoft dark:text-claude-textSoftDark hover:text-claude-text dark:hover:text-claude-textDark">
+                      SOP 正文（执行时 claude 自己取，这里只是预览）
+                    </summary>
+                    <pre className={cn(
+                      'mt-1 whitespace-pre-wrap text-[11px] px-3 py-2.5 rounded-claude-sm max-h-72 overflow-y-auto',
+                      'bg-claude-bgSoft dark:bg-claude-bgSoftDark',
+                      'text-claude-textSoft dark:text-claude-textSoftDark',
+                    )}>
+                      {selectedCustomSop.sop_md}
+                    </pre>
+                  </details>
+                )}
+
+                <div>
+                  <label className="block mb-1 text-xs font-medium text-claude-textSoft dark:text-claude-textSoftDark">
+                    本次对象/要求（选填）
+                  </label>
+                  <textarea
+                    value={sopContext}
+                    onChange={(e) => setSopContext(e.target.value)}
+                    rows={2}
+                    placeholder="例：这次跑 SKU-375753-0001，重点看上周的人群包表现"
+                    className={cn(
+                      'w-full px-2.5 py-2 rounded-claude-sm text-xs resize-y',
+                      'bg-claude-bg dark:bg-claude-bgDark',
+                      'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+                      'text-claude-text dark:text-claude-textDark',
+                      'placeholder:text-claude-textWeak dark:placeholder:text-claude-textWeakDark',
+                      'focus:outline-none focus:border-claude-accent dark:focus:border-claude-accentDark',
+                    )}
+                  />
+                </div>
+
+                {archiveError && (
+                  <div className="px-2.5 py-1.5 rounded-claude-sm text-[11px] bg-claude-error/10 border border-claude-error/40 text-claude-error break-all">
+                    归档失败：{archiveError}
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={sendCustomSop}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-claude-sm text-xs font-medium transition-all',
+                      'bg-claude-accent dark:bg-claude-accentDark text-white shadow-md hover:opacity-90',
+                    )}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    发送到对话
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { void archiveCustomSop() }}
+                    disabled={archiving}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-claude-sm text-xs transition-colors',
+                      'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+                      'text-claude-textSoft dark:text-claude-textSoftDark',
+                      archiving
+                        ? 'opacity-50 cursor-wait'
+                        : 'hover:text-claude-error hover:border-claude-error',
+                    )}
+                  >
+                    {archiving
+                      ? <><Loader2 className="w-3.5 h-3.5 animate-spin" /> 归档中…</>
+                      : <><Archive className="w-3.5 h-3.5" /> 归档</>}
+                  </button>
+                </div>
+              </div>
+            ) : isSopBuilder ? (
+              /* ---- ➕ 自建 SOP: 需求描述 → 发对话让 AI 拟稿 (老板说"存"才落库) ---- */
+              <div className="p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Plus className="w-4 h-4 shrink-0 text-purple-700 dark:text-purple-300" />
+                  <span className="text-sm font-semibold text-claude-text dark:text-claude-textDark">
+                    自建 SOP
+                  </span>
+                </div>
+                <p className="text-xs text-claude-textSoft dark:text-claude-textSoftDark">
+                  说人话描述你想固化的流程，AI 会对照工具目录拆步骤拟一版草稿给你改；
+                  你说"存"它才落库，存完回「我的 SOP」点「刷新」可见。
+                </p>
+                <div>
+                  <label className="block mb-1 text-xs font-medium text-claude-textSoft dark:text-claude-textSoftDark">
+                    需求描述<span className="text-claude-error ml-0.5">*</span>
+                  </label>
+                  <textarea
+                    value={builderDesc}
+                    onChange={(e) => setBuilderDesc(e.target.value)}
+                    rows={5}
+                    placeholder="说人话描述流程，例：每周一把上周投放数据拉出来对比人群包表现，给我哪个包该加预算的建议"
+                    className={cn(
+                      'w-full px-2.5 py-2 rounded-claude-sm text-xs resize-y',
+                      'bg-claude-bg dark:bg-claude-bgDark',
+                      'border border-claude-borderSoft dark:border-claude-borderSoftDark',
+                      'text-claude-text dark:text-claude-textDark',
+                      'placeholder:text-claude-textWeak dark:placeholder:text-claude-textWeakDark',
+                      'focus:outline-none focus:border-claude-accent dark:focus:border-claude-accentDark',
+                    )}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={sendSopBuilder}
+                  disabled={!builderDesc.trim()}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-claude-sm text-xs font-medium transition-all',
+                    builderDesc.trim()
+                      ? 'bg-claude-accent dark:bg-claude-accentDark text-white shadow-md hover:opacity-90'
+                      : 'bg-claude-bgSoft dark:bg-claude-bgSoftDark text-claude-textWeak cursor-not-allowed',
+                  )}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  让 AI 拟一版
+                </button>
+              </div>
             ) : !selectedTool ? (
               <div className="h-full flex items-center justify-center text-xs text-claude-textWeak dark:text-claude-textWeakDark px-8 text-center">
                 {selection?.type === 'tool' && !tools
@@ -886,6 +1306,8 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
                         required={requiredKeys.has(key)}
                         value={toolValues[key] ?? ''}
                         error={fieldErrors[key]}
+                        toolName={selectedTool.name}
+                        formValues={toolValues}
                         onChange={(v) => setToolValue(key, v)}
                       />
                     ))}
@@ -994,17 +1416,25 @@ export function SkillToolCenter({ open, onClose, initialView, initialTool, onSen
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-/** input_schema 单字段自动控件: string/textarea/number/boolean/json */
-function SchemaField({ name, schema, required, value, error, onChange }: {
+/** input_schema 单字段自动控件: string/textarea/number/boolean/json + ID 类参数智能下拉 */
+function SchemaField({ name, schema, required, value, error, toolName, formValues, onChange }: {
   name: string
   schema: any
   required: boolean
   value: string
   error?: string
+  /** 当前 catalog 工具名 (SMART_PARAM_EXCLUDE 按 `tool:param` 排除同名异义参数) */
+  toolName: string
+  /** 同表单全部参数当前值 (智能下拉 sku_id 联动用) */
+  formValues: Record<string, string>
   onChange: (v: string) => void
 }) {
   const kind = fieldKind(name, schema)
   const desc = String(schema?.description || '')
+  // ID 类参数 → 智能下拉 (焦点懒加载 + 输入过滤 + 手动输入逃生口; 失败/空回退手输)
+  const smart = Boolean(PARAM_PROVIDERS[name])
+    && kind !== 'boolean'
+    && !SMART_PARAM_EXCLUDE.has(`${toolName}:${name}`)
   const inputCls = cn(
     'w-full px-2.5 py-1.5 text-xs rounded-claude-sm',
     'bg-claude-bg dark:bg-claude-bgDark',
@@ -1047,7 +1477,15 @@ function SchemaField({ name, schema, required, value, error, onChange }: {
           <span className="block text-[10.5px] text-claude-textWeak dark:text-claude-textWeakDark">{desc}</span>
         )}
       </label>
-      {kind === 'textarea' || kind === 'json' ? (
+      {smart ? (
+        <SmartParamInput
+          paramName={name}
+          value={value}
+          error={error}
+          formValues={formValues}
+          onChange={onChange}
+        />
+      ) : kind === 'textarea' || kind === 'json' ? (
         <textarea
           value={value}
           onChange={(e) => onChange(e.target.value)}

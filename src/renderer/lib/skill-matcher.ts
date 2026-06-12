@@ -72,10 +72,9 @@ const RULES: MatchRule[] = [
     id: 'crowd-sop',
     patterns: [/圈(一个)?.*(人群|受众)/, /圈人/, /受众咋定/],
   },
-  {
-    id: 'selling-point-finder',
-    patterns: [/卖点/, /产品力/, /有啥好讲/],
-  },
+  // 2026-06-12 菜单 v3: 「找卖点」(selling-point-finder) 规则随 registry 条目删除 —
+  // 匹配器只支持 registry 条目, 不支持把「找卖点/卖点/产品力」话术指到 catalog 工具
+  // generate_selling_points_matrix; 这类话术不拦截直发, chat 侧路由兜底。
   {
     // 「写脚本」绝不出 sku-pipeline (sku-pipeline 关键词组与此不相交)
     id: 'script-writer',

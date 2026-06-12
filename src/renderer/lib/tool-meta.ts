@@ -1,16 +1,18 @@
 // 81 个 MCP 工具的中文名 + 业务域映射（老板审定稿）。
 // 新工具上线没映射时：中文名回退 docstring 首句、域回退 '其他'——记得来补一行。
-export interface ToolMeta { zh: string; domain: string }
+// hidden=true：从菜单（列表+搜索）下架，但 KE 仍保留可调（skill 内部/对话路由不受影响）。
+export interface ToolMeta { zh: string; domain: string; hidden?: boolean }
 
 export const DOMAIN_ORDER = [
   '📦 卖点与内容', '👥 人群', '🎬 出片', '💰 成本与利润', '📊 数据分析',
-  '🔍 竞品调研', '🏪 店铺与SKU', '🔗 链路与投后', '📚 知识库', '⚙️ 系统与进化', '其他',
+  '🔍 竞品调研', '🏪 店铺与SKU', '🔗 链路与投后', '📚 知识库', '🧩 我的 SOP', '⚙️ 系统与进化', '其他',
 ] as const
 
 export const TOOL_META: Record<string, ToolMeta> = {
   // 📦 卖点与内容
   generate_selling_points_matrix: { zh: '卖点矩阵（step 2）', domain: '📦 卖点与内容' },
-  generate_brief: { zh: '内容 Brief（旧链）', domain: '📦 卖点与内容' },
+  // 旧链无血缘，老板 2026-06-12 下架出菜单，KE 保留供 skill 内部用
+  generate_brief: { zh: '内容 Brief（旧链）', domain: '📦 卖点与内容', hidden: true },
   gather_brief_context: { zh: 'Brief 的 KB 上下文', domain: '📦 卖点与内容' },
   generate_creative_pack: { zh: '创意素材 6 类（step 5）', domain: '📦 卖点与内容' },
   generate_keyword_pack: { zh: '关键词包 500 词', domain: '📦 卖点与内容' },
@@ -24,8 +26,10 @@ export const TOOL_META: Record<string, ToolMeta> = {
   query_yuntu_taxonomy: { zh: '云图标签体系查询', domain: '👥 人群' },
   fetch_yuntu_5a: { zh: '云图 5A 人群资产', domain: '👥 人群' },
   // 🎬 出片
-  generate_image: { zh: '出图（临时·无血缘）', domain: '🎬 出片' },
-  generate_video: { zh: '出视频（临时·无血缘）', domain: '🎬 出片' },
+  // 旧链无血缘，老板 2026-06-12 下架出菜单，KE 保留供 skill 内部用
+  generate_image: { zh: '出图（临时·无血缘）', domain: '🎬 出片', hidden: true },
+  // 旧链无血缘，老板 2026-06-12 下架出菜单，KE 保留供 skill 内部用
+  generate_video: { zh: '出视频（临时·无血缘）', domain: '🎬 出片', hidden: true },
   generate_image_compare: { zh: '多模型出图对比', domain: '🎬 出片' },
   generate_storyboard_images: { zh: '分镜图（step 6）', domain: '🎬 出片' },
   generate_character_sheets: { zh: '角色定妆照（step 6.5）', domain: '🎬 出片' },
@@ -79,6 +83,11 @@ export const TOOL_META: Record<string, ToolMeta> = {
   pipeline_get_asset_lineage: { zh: '素材反查全链路', domain: '🔗 链路与投后' },
   pipeline_list_asset_performance: { zh: '素材带货榜', domain: '🔗 链路与投后' },
   list_briefs: { zh: '历史 Brief 列表', domain: '🔗 链路与投后' },
+  // 🧩 我的 SOP（自建 SOP 的底层 plumbing —— UI 由「🧩 我的 SOP」域承担：
+  // 列表/归档面板里点，保存由对话里 AI 拟稿后落库；不进单步菜单防双入口）
+  sop_list_custom: { zh: '列自建 SOP', domain: '🧩 我的 SOP', hidden: true },
+  sop_save_custom: { zh: '存自建 SOP', domain: '🧩 我的 SOP', hidden: true },
+  sop_archive_custom: { zh: '归档自建 SOP', domain: '🧩 我的 SOP', hidden: true },
   // 📚 知识库
   search_kb: { zh: '搜知识库', domain: '📚 知识库' },
   list_kbs: { zh: '知识库列表', domain: '📚 知识库' },

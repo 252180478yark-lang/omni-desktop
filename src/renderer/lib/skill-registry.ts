@@ -38,21 +38,9 @@ export const SKILL_GROUPS = ['业务技能', '快捷工具'] as const
 const t = (v: Record<string, string>, key: string): string => (v[key] || '').trim()
 
 export const SKILL_REGISTRY: SkillDef[] = [
-  // ============ 业务技能 (11 个, id = .claude/skills 目录名, prompt 以 /<id> 开头) ============
-  {
-    id: 'selling-point-finder',
-    kind: 'skill',
-    group: '业务技能',
-    domain: '卖点与内容',
-    name: '找卖点',
-    desc: '挖一个 SKU 的三类卖点（功能/情绪/场景），带来源',
-    triggers: ['找卖点', '卖点', '产品力', '差异化', '有啥好讲的'],
-    tools: ['list_skus', 'get_sku', 'query_template_chunks', 'search_kb'],
-    inputs: [
-      { key: 'sku', label: 'SKU', type: 'sku', required: true },
-    ],
-    buildPrompt: (v) => `/selling-point-finder 找 ${t(v, 'sku')} 的卖点`,
-  },
+  // ============ 业务技能 (10 个, id = .claude/skills 目录名, prompt 以 /<id> 开头) ============
+  // 2026-06-12 菜单 v3: 删「找卖点」(selling-point-finder) 条目 — 卖点能力由 catalog
+  // 单步条目 generate_selling_points_matrix (卖点矩阵 step 2) 承担; 话术路由由 chat 侧兜底。
   {
     id: 'script-writer',
     kind: 'skill',

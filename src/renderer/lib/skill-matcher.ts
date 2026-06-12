@@ -6,9 +6,14 @@
 //
 // 路由硬规则 (对齐 CLAUDE.md「诊断」路由):
 // - 句中含「包」类词 (人群包/候选包/提纯/适不适合投/圈的人/裸"包"…) →
-//   audience-pack-diagnosis 必须是第一候选 (+100 硬加分), diagnose 工具绝不出现。
+//   audience-pack-diagnosis 必须是第一候选 (+100 硬加分)。
 // - 句中含「诊断|提纯|适不适合」时 crowd-sop 让位 (整个不出现)。
 // - 「写脚本」只出 script-writer, 绝不出 sku-pipeline (两组关键词天然不相交)。
+//
+// 2026-06 全工具一等技能化: registry 删了 6 个快捷条目 (cost-query 三合一 /
+// query_metric_nl / generate_business_analysis / diagnose / query_monthly_spend /
+// ingest_platform_metrics) — 对应匹配规则同步删除, 匹配器不引用不存在的 id;
+// 这些能力走技能与工具中心的 catalog 单步条目 (自动表单直跑)。
 
 import { SKILL_REGISTRY, type SkillDef } from './skill-registry'
 
@@ -107,33 +112,6 @@ const RULES: MatchRule[] = [
     patterns: [/实时/, /现在.*(多少|数据)/],
     perHit: 3,
   },
-  // ============ 快捷工具 ============
-  {
-    // 三合一条目 (原 compute_margin / query_costs / list_product_prices)
-    id: 'cost-query',
-    patterns: [/算.*(利润|毛利)/, /利润率多少/, /查.*成本/, /查.*出厂价/],
-  },
-  {
-    id: 'query_metric_nl',
-    patterns: [/走势/, /趋势.*(查|看)/, /查.*(gmv|转化率)/i],
-  },
-  {
-    id: 'generate_business_analysis',
-    patterns: [/经营分析/, /综合分析/],
-  },
-  {
-    id: 'query_monthly_spend',
-    patterns: [/烧了多少/, /本月.*成本.*omni/i],
-  },
-  {
-    // 诊断官 (系统改进提议); 句含「包」类词时绝不出现 (路由硬规则)
-    id: 'diagnose',
-    patterns: [/本周改进/, /反馈.*模式/],
-  },
-  {
-    id: 'ingest_platform_metrics',
-    patterns: [/落库/, /入库.*指标/],
-  },
 ]
 
 /** 自由文本主输入的 key 集 (命中其一 → 整句原话填进去) */
@@ -144,9 +122,7 @@ function buildPrefill(skill: SkillDef, text: string): Record<string, string> {
   const prefill: Record<string, string> = {}
   const sku = extractSkuId(text)
   if (sku) {
-    // sku 型输入优先; 没有就退而填 key 恰为 'sku' 的 text 输入 (cost-query 三合一条目)
     const skuInput = skill.inputs.find((i) => i.type === 'sku')
-      || skill.inputs.find((i) => i.key === 'sku')
     if (skuInput) prefill[skuInput.key] = sku
   }
   for (const key of FREE_TEXT_KEYS) {
@@ -175,9 +151,8 @@ export function matchSkills(text: string): SkillMatch[] {
 
   const matches: SkillMatch[] = []
   for (const rule of RULES) {
-    // 硬规则 1: 句含「包」类词 → diagnose (诊断官) 绝不出现
-    if (rule.id === 'diagnose' && packHit) continue
-    // 硬规则 2: 句含「诊断|提纯|适不适合」→ crowd-sop 让位给 audience-pack-diagnosis
+    // 硬规则: 句含「诊断|提纯|适不适合」→ crowd-sop 让位给 audience-pack-diagnosis
+    // (原 diagnose 诊断官规则已随 registry 条目删除, 「包」类词排它守卫不再需要)
     if (rule.id === 'crowd-sop' && diagnosisContext) continue
 
     let hits = 0

@@ -18,7 +18,7 @@ export interface SkillDef {
   id: string
   kind: 'skill' | 'tool'
   group: string
-  /** 业务域 (技能与工具中心左栏分组, 见 SKILL_DOMAINS; 「全部工具」是面板特殊组不在此) */
+  /** 业务域 (技能与工具中心左栏分组; SkillToolCenter 把它映射进 tool-meta DOMAIN_ORDER 统一域) */
   domain?: string
   name: string
   desc: string
@@ -31,19 +31,8 @@ export interface SkillDef {
   tools?: string[]
 }
 
-/** 分组渲染顺序 (左列从上往下) */
+/** 分组渲染顺序 (左列从上往下; SkillSuggestCard 全菜单用) */
 export const SKILL_GROUPS = ['业务技能', '快捷工具'] as const
-
-/** 业务域分组渲染顺序 (技能与工具中心左栏; 「🧰 全部工具」catalog 组固定排最后) */
-export const SKILL_DOMAINS = [
-  { id: '卖点与内容', emoji: '📦' },
-  { id: '人群', emoji: '👥' },
-  { id: '出片', emoji: '🎬' },
-  { id: '成本与利润', emoji: '💰' },
-  { id: '数据分析', emoji: '📊' },
-  { id: '竞品调研', emoji: '🔍' },
-  { id: '店铺', emoji: '🏪' },
-] as const
 
 /** 取参数并 trim (缺省返回空串, buildPrompt 里统一用) */
 const t = (v: Record<string, string>, key: string): string => (v[key] || '').trim()
@@ -276,39 +265,10 @@ export const SKILL_REGISTRY: SkillDef[] = [
     buildPrompt: (v) => `/platform-data ${t(v, 'question')}`,
   },
 
-  // ============ 快捷工具 (8 个直调 tool, 不带斜杠, 一句话话术让 claude 调对应 tool) ============
-  {
-    id: 'query_metric_nl',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '数据分析',
-    name: '问个数',
-    desc: '口语问已落库指标（29 个），返序列+简述，确定性不归因',
-    triggers: ['问数', 'gmv 多少', '转化率', '走势'],
-    inputs: [
-      { key: 'question', label: '问题', type: 'text', required: true, placeholder: '例：最近 7 天 gmv 走势' },
-    ],
-    buildPrompt: (v) => `帮我查：${t(v, 'question')}`,
-  },
-  {
-    id: 'generate_business_analysis',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '数据分析',
-    name: '经营分析',
-    desc: '近 28 天指标 + 同行 + 异动的综合经营分析（R-14 分层叙事版）',
-    triggers: ['经营分析', '综合分析', '这个月咋样', '投放选品'],
-    inputs: [
-      {
-        key: 'face', label: '哪一面', type: 'select', required: true,
-        options: [
-          { value: 'owner', label: '老板面 = 经营诊断' },
-          { value: 'operator', label: '操盘手面 = 投放选品' },
-        ],
-      },
-    ],
-    buildPrompt: (v) => `出一份综合经营分析（face=${t(v, 'face')}，要叙事版 polish）`,
-  },
+  // ============ 快捷工具 (2 个单工具「门面」条目: id === 对应 tool 名, 技能与工具中心
+  // 把它们当该工具的一等入口渲染、对应 catalog 条目隐藏; 点开走表单发送到对话 —
+  // chat 会自动找最近人群/画像, 比裸调方便。其余原快捷条目 (问数/经营分析/诊断官/
+  // 月度成本/落库/成本三合一) 已删: 能力由 catalog 单步条目 + 自动表单承担, 避免双入口) ============
   {
     id: 'generate_audience_portrait',
     kind: 'tool',
@@ -363,76 +323,5 @@ export const SKILL_REGISTRY: SkillDef[] = [
       return p
     },
     stepNote: '约 1-3 分钟；没有画像会先提示跑 3.5',
-  },
-  {
-    // 三合一 (技能与工具中心整合, 2026-06-12): 原 compute_margin / query_costs /
-    // list_product_prices 三个独立条目按「查什么」select 合并, 减菜单噪音
-    id: 'cost-query',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '成本与利润',
-    name: '成本利润查询',
-    desc: '查 SKU 成本明细 / 算单笔利润 / 查工厂出厂价——三个查询一个入口（录成本走「录成本」技能）',
-    triggers: ['查成本', '算利润', '出厂价', '赚多少'],
-    tools: ['query_costs', 'compute_margin', 'list_product_prices'],
-    inputs: [
-      {
-        key: 'action', label: '查什么', type: 'select', required: true,
-        options: [
-          { value: 'costs', label: '查成本明细（query_costs）' },
-          { value: 'margin', label: '算利润（compute_margin）' },
-          { value: 'price', label: '查工厂出厂价（list_product_prices）' },
-        ],
-      },
-      { key: 'sku', label: 'SKU / 关键词', type: 'text', required: true, placeholder: '查出厂价时填产品关键词（如：米糀辣酱油）' },
-      { key: 'extra', label: '补充', type: 'text', required: false, placeholder: '选填：渠道（算利润时，默认抖音）/ 数量等' },
-    ],
-    buildPrompt: (v) => {
-      const a = t(v, 'action')
-      if (a === 'margin') return `算 ${t(v, 'sku')} 的利润${t(v, 'extra') ? `（${t(v, 'extra')}）` : ''}`
-      if (a === 'price') return `查工厂出厂价：${t(v, 'sku')}${t(v, 'extra') ? ` ${t(v, 'extra')}` : ''}`
-      return `查 ${t(v, 'sku')} 的成本明细${t(v, 'extra') ? `（${t(v, 'extra')}）` : ''}`
-    },
-  },
-  {
-    id: 'ingest_platform_metrics',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '店铺',
-    name: '落库一次',
-    desc: '实时取 10 端点 → 29 抽取器 + 同行标杆 → upsert 指标库（先查 cookies 有效性）',
-    triggers: ['落库', '入库', '刷新指标库'],
-    inputs: [],
-    buildPrompt: () => '先 platform_auth_status 检查三平台 cookies，有效就 ingest_platform_metrics 落库一次，把结果摘要给我',
-  },
-  {
-    id: 'query_monthly_spend',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '数据分析',
-    name: '本月烧了多少',
-    desc: 'omni 自身月度运行成本 + 软上限超额检测',
-    triggers: ['烧了多少', '月度成本', '超预算'],
-    inputs: [],
-    buildPrompt: () => '用 query_monthly_spend 看这个月 omni 烧了多少，超没超软上限',
-  },
-  {
-    id: 'diagnose',
-    kind: 'tool',
-    group: '快捷工具',
-    domain: '数据分析',
-    name: '改进提议',
-    desc: '诊断官（系统改进提议）——诊断人群包用上面「诊断人群包」',
-    triggers: ['改进建议', '反馈模式', '趋势异动', '诊断官'],
-    inputs: [
-      {
-        key: 'mode', label: '诊断面', type: 'select', required: true,
-        options: [
-          { value: 'content', label: 'content = 反馈聚类' },
-          { value: 'analysis', label: 'analysis = 趋势异动' },
-        ],
-      },
-    ],
-    buildPrompt: (v) => `用 diagnose(mode='${t(v, 'mode')}') 出改进提议，给我摘要和待办清单`,
   },
 ]

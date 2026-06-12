@@ -34,7 +34,7 @@ interface Props {
   analysisActive: boolean
   // 平台登录面板 (2026-06-03)
   onOpenPlatformLogin: () => void
-  // 工具全集面板 (2026-06-12)
+  // 技能与工具中心 (2026-06-12, ✨ 技能菜单 + 🧰 工具全集整合): 此入口定位全部工具组
   onOpenToolCatalog: () => void
 }
 
@@ -439,10 +439,10 @@ export function Sidebar({ currentId, onSelect, onOpenSettings, onOpenBugLibrary,
             'hover:bg-claude-card dark:hover:bg-claude-cardDark',
             expanded ? 'px-3 justify-start' : 'justify-center',
           )}
-          title={!expanded ? '🧰 工具全集 — 78 个 MCP tool 直接跑' : undefined}
+          title={!expanded ? '🧰 技能与工具 — 业务技能填参数发对话 / MCP tool 直接跑' : undefined}
         >
           <Wrench className="w-4 h-4" />
-          {expanded && <span>🧰 工具全集</span>}
+          {expanded && <span>🧰 技能与工具</span>}
         </button>
 
         <button

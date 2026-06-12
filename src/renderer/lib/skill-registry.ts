@@ -18,6 +18,8 @@ export interface SkillDef {
   id: string
   kind: 'skill' | 'tool'
   group: string
+  /** 业务域 (技能与工具中心左栏分组, 见 SKILL_DOMAINS; 「全部工具」是面板特殊组不在此) */
+  domain?: string
   name: string
   desc: string
   triggers: string[]
@@ -25,12 +27,23 @@ export interface SkillDef {
   buildPrompt: (v: Record<string, string>) => string
   costWarning?: string
   stepNote?: string
-  /** 这个 skill 编排串的 MCP tool 名 (透明化: SkillSuggestCard 渲 chips, 点开工具全集面板定位) */
+  /** 这个 skill 编排串的 MCP tool 名 (透明化: SkillSuggestCard 渲 chips, 点开技能与工具中心定位) */
   tools?: string[]
 }
 
 /** 分组渲染顺序 (左列从上往下) */
 export const SKILL_GROUPS = ['业务技能', '快捷工具'] as const
+
+/** 业务域分组渲染顺序 (技能与工具中心左栏; 「🧰 全部工具」catalog 组固定排最后) */
+export const SKILL_DOMAINS = [
+  { id: '卖点与内容', emoji: '📦' },
+  { id: '人群', emoji: '👥' },
+  { id: '出片', emoji: '🎬' },
+  { id: '成本与利润', emoji: '💰' },
+  { id: '数据分析', emoji: '📊' },
+  { id: '竞品调研', emoji: '🔍' },
+  { id: '店铺', emoji: '🏪' },
+] as const
 
 /** 取参数并 trim (缺省返回空串, buildPrompt 里统一用) */
 const t = (v: Record<string, string>, key: string): string => (v[key] || '').trim()
@@ -41,6 +54,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'selling-point-finder',
     kind: 'skill',
     group: '业务技能',
+    domain: '卖点与内容',
     name: '找卖点',
     desc: '挖一个 SKU 的三类卖点（功能/情绪/场景），带来源',
     triggers: ['找卖点', '卖点', '产品力', '差异化', '有啥好讲的'],
@@ -54,6 +68,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'script-writer',
     kind: 'skill',
     group: '业务技能',
+    domain: '卖点与内容',
     name: '写脚本',
     desc: '给 SKU 写视频脚本/直播话术/图文文案（只出脚本不出片，要成片走「出片全链路」）',
     triggers: ['写脚本', '直播话术', '文案', '图文', '种草脚本'],
@@ -83,6 +98,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'product-analysis',
     kind: 'skill',
     group: '业务技能',
+    domain: '店铺',
     name: '分析 SKU 健康度',
     desc: '单 SKU 体检：成本/利润/数据/历史决策 + 3 条建议（看全店大盘走「今日店铺脉搏」）',
     triggers: ['分析', '健康度', '卖得咋样', '还能推不', '体检'],
@@ -96,6 +112,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'daily-store-pulse',
     kind: 'skill',
     group: '业务技能',
+    domain: '店铺',
     name: '今日店铺脉搏',
     desc: '全店当日大盘日报 + 异动判断（单 SKU 体检走「分析 SKU 健康度」）',
     triggers: ['今日大盘', '店铺脉搏', '店铺咋样', '日报'],
@@ -117,6 +134,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'audience-pack-diagnosis',
     kind: 'skill',
     group: '业务技能',
+    domain: '人群',
     name: '诊断人群包',
     desc: '候选包 vs 行业 A4 比对，出投前诊断卡+提纯施工单（评估已有包用这个；从 0 圈新包走「圈人群策略」）',
     triggers: ['诊断人群包', '适不适合投', '提纯', '候选包', '帮我看看这个包'],
@@ -153,6 +171,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'crowd-sop',
     kind: 'skill',
     group: '业务技能',
+    domain: '人群',
     name: '圈人群策略',
     desc: '从 0 出一份可抄进巨量后台的圈人策略（已有包要「诊断」走上面「诊断人群包」）',
     triggers: ['圈人群', '圈包', '受众咋定', '圈人策略'],
@@ -171,6 +190,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'competitor-product-research',
     kind: 'skill',
     group: '业务技能',
+    domain: '竞品调研',
     name: '淘宝竞品调研',
     desc: '搜词出榜单（价格/月销/主图），挑中再深拆 5 维度（卖点/构图/配色/设计/内容）',
     triggers: ['竞品', '对标', '调研淘宝', '扒一下'],
@@ -185,6 +205,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'video-reverse',
     kind: 'skill',
     group: '业务技能',
+    domain: '出片',
     name: '反推视频',
     desc: '视频→可直接喂回 AI 出片的故事板 prompt 包（image / video i2v / video t2v 三类）',
     triggers: ['反推视频', '拆解视频', '咋拍的', '反推故事板'],
@@ -213,6 +234,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'sku-pipeline',
     kind: 'skill',
     group: '业务技能',
+    domain: '出片',
     name: '出片全链路',
     desc: '成本→利润→brief→3 分镜图→3 段视频完整编排，每步停下等你确认（只要脚本走「写脚本」）',
     triggers: ['全链路', '出片', '跑通', '完整流程'],
@@ -228,6 +250,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'cost-luru',
     kind: 'skill',
     group: '业务技能',
+    domain: '成本与利润',
     name: '录成本',
     desc: '单笔录入或按工厂出厂价桥接，写库走审批 Gate',
     triggers: ['录成本', '加成本', '录入物流费', '出厂价重录'],
@@ -242,6 +265,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'platform-data',
     kind: 'skill',
     group: '业务技能',
+    domain: '店铺',
     name: '实时取数',
     desc: '此刻平台真值（5A/GMV/库存/排名…），只取数不分析（问已落库历史走「问个数」）',
     triggers: ['实时数据', '取数', '现在多少', '5A', '库存'],
@@ -257,6 +281,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'query_metric_nl',
     kind: 'tool',
     group: '快捷工具',
+    domain: '数据分析',
     name: '问个数',
     desc: '口语问已落库指标（29 个），返序列+简述，确定性不归因',
     triggers: ['问数', 'gmv 多少', '转化率', '走势'],
@@ -269,6 +294,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'generate_business_analysis',
     kind: 'tool',
     group: '快捷工具',
+    domain: '数据分析',
     name: '经营分析',
     desc: '近 28 天指标 + 同行 + 异动的综合经营分析（R-14 分层叙事版）',
     triggers: ['经营分析', '综合分析', '这个月咋样', '投放选品'],
@@ -287,6 +313,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'generate_audience_portrait',
     kind: 'tool',
     group: '快捷工具',
+    domain: '人群',
     name: '人群画像（生活状态）',
     desc: 'step 3.5：对选中人群出生活状态画像+卖点重构+情绪触点（每句带 [KB:]/🧠/⚠️ 可信度标记，防臆想）',
     triggers: ['人群画像', '生活状态', '深挖人群', '画像'],
@@ -309,6 +336,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'generate_director_brief',
     kind: 'tool',
     group: '快捷工具',
+    domain: '人群',
     name: '编导 Brief（含 AI 出片提示词）',
     desc: 'step 3.6：基于画像出「今天拍什么」编导备忘录 + 算法信号三向量 + 一大段 Seedance 中文出片提示词',
     triggers: ['编导', 'brief', '拍摄备忘', '出片提示词', '拍什么'],
@@ -337,53 +365,40 @@ export const SKILL_REGISTRY: SkillDef[] = [
     stepNote: '约 1-3 分钟；没有画像会先提示跑 3.5',
   },
   {
-    id: 'compute_margin',
+    // 三合一 (技能与工具中心整合, 2026-06-12): 原 compute_margin / query_costs /
+    // list_product_prices 三个独立条目按「查什么」select 合并, 减菜单噪音
+    id: 'cost-query',
     kind: 'tool',
     group: '快捷工具',
-    name: '算利润',
-    desc: '按成本 + 渠道扣点算单 SKU 利润（扣点自动查 channel_fees）',
-    triggers: ['算利润', '赚多少', 'margin', '毛利'],
+    domain: '成本与利润',
+    name: '成本利润查询',
+    desc: '查 SKU 成本明细 / 算单笔利润 / 查工厂出厂价——三个查询一个入口（录成本走「录成本」技能）',
+    triggers: ['查成本', '算利润', '出厂价', '赚多少'],
+    tools: ['query_costs', 'compute_margin', 'list_product_prices'],
     inputs: [
-      { key: 'sku', label: 'SKU', type: 'sku', required: true },
       {
-        key: 'channel', label: '渠道', type: 'select', required: true,
+        key: 'action', label: '查什么', type: 'select', required: true,
         options: [
-          { value: 'douyin', label: '抖音' },
-          { value: 'tmall', label: '天猫' },
-          { value: 'jd_pop', label: '京东 POP' },
+          { value: 'costs', label: '查成本明细（query_costs）' },
+          { value: 'margin', label: '算利润（compute_margin）' },
+          { value: 'price', label: '查工厂出厂价（list_product_prices）' },
         ],
       },
+      { key: 'sku', label: 'SKU / 关键词', type: 'text', required: true, placeholder: '查出厂价时填产品关键词（如：米糀辣酱油）' },
+      { key: 'extra', label: '补充', type: 'text', required: false, placeholder: '选填：渠道（算利润时，默认抖音）/ 数量等' },
     ],
-    buildPrompt: (v) => `用 compute_margin 算 ${t(v, 'sku')} 在 ${t(v, 'channel')} 的利润`,
-  },
-  {
-    id: 'query_costs',
-    kind: 'tool',
-    group: '快捷工具',
-    name: '查成本',
-    desc: '查一个 SKU 已录入的成本明细行',
-    triggers: ['查成本', '成本多少', '成本明细'],
-    inputs: [
-      { key: 'sku', label: 'SKU', type: 'sku', required: true },
-    ],
-    buildPrompt: (v) => `用 query_costs 查 ${t(v, 'sku')} 的成本明细`,
-  },
-  {
-    id: 'list_product_prices',
-    kind: 'tool',
-    group: '快捷工具',
-    name: '查出厂价',
-    desc: '查工厂单品出厂价字典（条码维度，99 行价格表）',
-    triggers: ['出厂价', '价格表', '工厂价'],
-    inputs: [
-      { key: 'query', label: '搜什么', type: 'text', required: true, placeholder: '产品名/规格，例：米糀辣酱油' },
-    ],
-    buildPrompt: (v) => `用 list_product_prices 查出厂价：${t(v, 'query')}`,
+    buildPrompt: (v) => {
+      const a = t(v, 'action')
+      if (a === 'margin') return `算 ${t(v, 'sku')} 的利润${t(v, 'extra') ? `（${t(v, 'extra')}）` : ''}`
+      if (a === 'price') return `查工厂出厂价：${t(v, 'sku')}${t(v, 'extra') ? ` ${t(v, 'extra')}` : ''}`
+      return `查 ${t(v, 'sku')} 的成本明细${t(v, 'extra') ? `（${t(v, 'extra')}）` : ''}`
+    },
   },
   {
     id: 'ingest_platform_metrics',
     kind: 'tool',
     group: '快捷工具',
+    domain: '店铺',
     name: '落库一次',
     desc: '实时取 10 端点 → 29 抽取器 + 同行标杆 → upsert 指标库（先查 cookies 有效性）',
     triggers: ['落库', '入库', '刷新指标库'],
@@ -394,6 +409,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'query_monthly_spend',
     kind: 'tool',
     group: '快捷工具',
+    domain: '数据分析',
     name: '本月烧了多少',
     desc: 'omni 自身月度运行成本 + 软上限超额检测',
     triggers: ['烧了多少', '月度成本', '超预算'],
@@ -404,6 +420,7 @@ export const SKILL_REGISTRY: SkillDef[] = [
     id: 'diagnose',
     kind: 'tool',
     group: '快捷工具',
+    domain: '数据分析',
     name: '改进提议',
     desc: '诊断官（系统改进提议）——诊断人群包用上面「诊断人群包」',
     triggers: ['改进建议', '反馈模式', '趋势异动', '诊断官'],

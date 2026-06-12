@@ -17,8 +17,9 @@ import type { AnalyticsDimensionsResult, ChatMessage } from '@shared/types'
  *
  * 数据流: ChatLayout.handleUserSend 命中 skill-matcher 关键词 → useAgentChat.
  * injectSkillSuggest 合成 role='skill_suggest' 消息 → MessageStream 渲本卡;
- * Ctrl+J / InputBar ✨ / WelcomeScreen / 命令面板 / "/" 行内菜单走同一条链
- * (candidates=[] 全菜单 / 单元素直进 form)。拍板回调上抛 ChatLayout:
+ * "/" 行内菜单也走这条链 (单元素直进 form)。2026-06-12 起 Ctrl+J / InputBar ✨ /
+ * WelcomeScreen / 命令面板的「全菜单」改开 SkillToolCenter (技能与工具中心), 本卡
+ * full-menu 态只剩「全部技能…」按钮一个入口。拍板回调上抛 ChatLayout:
  * onRun → resolveSkillSuggest('ran') + universalSend(prompt);
  * onDirectSend → 'sent' + universalSend(原话); onDraft → 注入 InputBar;
  * onDismiss → 'dismissed'。
@@ -291,7 +292,7 @@ export function SkillSuggestCard({ message, busy, onRun, onDirectSend, onDraft, 
       </div>
       <p className="mt-1 text-xs text-claude-textSoft dark:text-claude-textSoftDark">{picked.desc}</p>
 
-      {/* tools 透明化 (2026-06-12): 这个 skill 串哪些 MCP tool, chip 点开工具全集面板定位 */}
+      {/* tools 透明化 (2026-06-12): 这个 skill 串哪些 MCP tool, chip 点开技能与工具中心定位 */}
       {picked.tools && picked.tools.length > 0 && (
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           <span className="text-[10px] text-claude-textWeak dark:text-claude-textWeakDark shrink-0">
@@ -301,7 +302,7 @@ export function SkillSuggestCard({ message, busy, onRun, onDirectSend, onDraft, 
             <button
               key={tool}
               type="button"
-              title={`在工具全集面板里看 ${tool}（可单独执行）`}
+              title={`在技能与工具中心看 ${tool}（可单独执行）`}
               onClick={() => {
                 window.dispatchEvent(new CustomEvent('open-tool-catalog', { detail: { tool } }))
               }}

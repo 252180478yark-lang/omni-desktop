@@ -109,16 +109,9 @@ const RULES: MatchRule[] = [
   },
   // ============ 快捷工具 ============
   {
-    id: 'compute_margin',
-    patterns: [/算.*(利润|毛利)/, /利润率多少/],
-  },
-  {
-    id: 'query_costs',
-    patterns: [/查.*成本/],
-  },
-  {
-    id: 'list_product_prices',
-    patterns: [/查.*出厂价/],
+    // 三合一条目 (原 compute_margin / query_costs / list_product_prices)
+    id: 'cost-query',
+    patterns: [/算.*(利润|毛利)/, /利润率多少/, /查.*成本/, /查.*出厂价/],
   },
   {
     id: 'query_metric_nl',
@@ -151,7 +144,9 @@ function buildPrefill(skill: SkillDef, text: string): Record<string, string> {
   const prefill: Record<string, string> = {}
   const sku = extractSkuId(text)
   if (sku) {
+    // sku 型输入优先; 没有就退而填 key 恰为 'sku' 的 text 输入 (cost-query 三合一条目)
     const skuInput = skill.inputs.find((i) => i.type === 'sku')
+      || skill.inputs.find((i) => i.key === 'sku')
     if (skuInput) prefill[skuInput.key] = sku
   }
   for (const key of FREE_TEXT_KEYS) {

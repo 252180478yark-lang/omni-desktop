@@ -7,7 +7,7 @@ import { InputBar } from './InputBar'
 import { SettingsPanel } from './SettingsPanel'
 import { BugLibraryModal } from './BugLibraryModal'
 import { PlatformLoginModal } from './PlatformLoginModal'
-import { ToolCatalogPanel } from './ToolCatalogPanel'
+import { SkillToolCenter } from './SkillToolCenter'
 import { AnalysisView } from './AnalysisView'
 import { TabBar } from './TabBar'
 import { BrowserViewBoundsSync } from './BrowserViewBoundsSync'
@@ -45,9 +45,11 @@ function ChatLayoutInner() {
   const [bugLibraryOpen, setBugLibraryOpen] = useState(false)
   // 平台登录面板 (2026-06-03): 云图/罗盘/抖店 cookie 状态 + 扫码登录
   const [platformLoginOpen, setPlatformLoginOpen] = useState(false)
-  // 工具全集面板 (2026-06-12): Sidebar 🧰 + skill 卡片 tools chip 跳转 (initialTool 定位)
-  const [toolCatalogOpen, setToolCatalogOpen] = useState(false)
-  const [toolCatalogInitial, setToolCatalogInitial] = useState<string | null>(null)
+  // 技能与工具中心 (2026-06-12, ✨ 全菜单 + 🧰 工具全集整合): Sidebar 🧰 / ✨ 全菜单 /
+  // Ctrl+J / skill 卡片 tools chip 共用一个面板, view 决定默认定位 (业务域 / 全部工具组)
+  const [centerOpen, setCenterOpen] = useState(false)
+  const [centerView, setCenterView] = useState<'skills' | 'catalog'>('skills')
+  const [centerInitialTool, setCenterInitialTool] = useState<string | null>(null)
   // 原生分析界面 MVP (蓝图 §6, 2026-06-02): 分析视图覆盖主区 state
   const [analysisOpen, setAnalysisOpen] = useState(false)
   const browserViewContainerRef = useRef<HTMLDivElement | null>(null)
@@ -121,13 +123,15 @@ function ChatLayoutInner() {
     await universalSend(text, attachments)
   }, [ensureSession, injectSkillSuggest, universalSend])
 
-  // 流内全菜单卡 (替代 0.3.1 的 SkillPicker 模态): Ctrl+J / InputBar ✨ /
-  // WelcomeScreen 主按钮 / 命令面板共用入口
-  const openSkillMenu = useCallback(async () => {
-    setCommandPaletteOpen(false)  // 互斥: 开菜单卡前关命令面板
-    await ensureSession()
-    injectSkillSuggest({ text: '', candidates: [] })
-  }, [ensureSession, injectSkillSuggest])
+  // ✨ 全菜单 (Ctrl+J / InputBar ✨ / WelcomeScreen 主按钮 / 命令面板共用入口):
+  // 2026-06-12 起改开技能与工具中心 (业务域视图) — 不再注入流内全菜单卡;
+  // 流内关键词候选卡 (handleUserSend 命中 triggers) 保持不动, 那是对话上下文里的建议
+  const openSkillMenu = useCallback(() => {
+    setCommandPaletteOpen(false)  // 互斥: 开中心前关命令面板
+    setCenterInitialTool(null)
+    setCenterView('skills')
+    setCenterOpen(true)
+  }, [])
 
   // InputBar "/" 行内菜单确认: 单候选卡 (SkillSuggestCard 检测单候选+无原话直进 form 态)
   const handlePickSlash = useCallback(async (skillId: string) => {
@@ -153,13 +157,14 @@ function ChatLayoutInner() {
     dismiss: (id: string) => resolveSkillSuggest(id, 'dismissed'),
   }), [messages, resolveSkillSuggest, universalSend])
 
-  // 工具全集面板: skill 卡片 tools chip 经 CustomEvent 跳转 (SkillSuggestCard 嵌得深,
-  // 全局事件比层层 prop 透传简单可靠; Sidebar 按钮走普通 prop)
+  // 技能与工具中心: skill 卡片 tools chip 经 CustomEvent 跳转 (SkillSuggestCard 嵌得深,
+  // 全局事件比层层 prop 透传简单可靠; Sidebar 按钮走普通 prop) — 定位到全部工具组对应工具
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent<{ tool?: string }>).detail
-      setToolCatalogInitial(detail?.tool || null)
-      setToolCatalogOpen(true)
+      setCenterInitialTool(detail?.tool || null)
+      setCenterView('catalog')
+      setCenterOpen(true)
     }
     window.addEventListener('open-tool-catalog', handler)
     return () => window.removeEventListener('open-tool-catalog', handler)
@@ -175,7 +180,7 @@ function ChatLayoutInner() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
         e.preventDefault()
-        openSkillMenu().catch(console.error)  // 内部先关 CommandPalette (互斥保留)
+        openSkillMenu()  // 内部先关 CommandPalette (互斥保留)
       }
     }
     window.addEventListener('keydown', handler)
@@ -242,7 +247,7 @@ function ChatLayoutInner() {
             onOpenAnalysis={openAnalysis}
             analysisActive={analysisOpen}
             onOpenPlatformLogin={() => setPlatformLoginOpen(true)}
-            onOpenToolCatalog={() => { setToolCatalogInitial(null); setToolCatalogOpen(true) }}
+            onOpenToolCatalog={() => { setCenterInitialTool(null); setCenterView('catalog'); setCenterOpen(true) }}
           />
           {/* 原生分析界面 MVP (蓝图 §6): analysisOpen 时覆盖主区, 点 X / 选对话回聊天 */}
           {analysisOpen ? (
@@ -267,7 +272,7 @@ function ChatLayoutInner() {
             ) : (
               <WelcomeScreen
                 onPickPrompt={(p) => { universalSend(p).catch(console.error) }}
-                onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
+                onOpenSkillMenu={openSkillMenu}
               />
             )}
             <InputBar
@@ -277,7 +282,7 @@ function ChatLayoutInner() {
               activeTool={activeTool}
               onSend={(p, atts) => { handleUserSend(p, atts).catch(console.error) }}
               onCancel={cancel}
-              onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
+              onOpenSkillMenu={openSkillMenu}
               onPickSlash={(skillId) => { handlePickSlash(skillId).catch(console.error) }}
               draftInject={draftInject}
             />
@@ -310,11 +315,16 @@ function ChatLayoutInner() {
       <BugLibraryModal open={bugLibraryOpen} onClose={() => setBugLibraryOpen(false)} />
       {/* 平台登录面板 (2026-06-03): 云图/罗盘/抖店扫码 + cookie 状态 */}
       <PlatformLoginModal open={platformLoginOpen} onClose={() => setPlatformLoginOpen(false)} />
-      {/* 工具全集面板 (2026-06-12): 78 个 MCP tool 目录 + 自动表单执行 + 点评 */}
-      <ToolCatalogPanel
-        open={toolCatalogOpen}
-        onClose={() => setToolCatalogOpen(false)}
-        initialTool={toolCatalogInitial}
+      {/* 技能与工具中心 (2026-06-12): 业务域分组 19 条 registry + 全部工具 catalog 单面板 */}
+      <SkillToolCenter
+        open={centerOpen}
+        onClose={() => setCenterOpen(false)}
+        initialView={centerView}
+        initialTool={centerInitialTool}
+        onSendToChat={(prompt) => {
+          setCenterOpen(false)
+          universalSend(prompt).catch(console.error)
+        }}
       />
       {/* 切片 6: ⌘K 命令面板 (覆盖在最上层, Esc 关) */}
       <CommandPalette
@@ -323,7 +333,7 @@ function ChatLayoutInner() {
         currentId={currentId}
         onSelectSession={(id) => setCurrentId(id)}
         onOpenSettings={() => setSettingsOpen(true)}
-        onOpenSkillMenu={() => { openSkillMenu().catch(console.error) }}
+        onOpenSkillMenu={openSkillMenu}
       />
     </div>
   )

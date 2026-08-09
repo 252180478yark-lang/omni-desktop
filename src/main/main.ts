@@ -1,5 +1,5 @@
 // src/main/main.ts
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, ipcMain, session } from 'electron'
 import { createMainWindow, setQuitting } from './window'
 import { registerIpcHandlers } from './ipc-handler'
 import { startRedisSubscriber, stopRedisSubscriber } from './redis-subscriber'
@@ -17,6 +17,13 @@ import { restoreTabs } from './tab-store'
 import { detectClaudeCli } from './claude-cli-detector'
 import { logClientEvent, attachFlushOnExit } from './client-logger'
 import { registerOmniFileSchemePrivilege, registerOmniFileProtocol } from './file-protocol'
+import { IPC_DESKTOP_CAPABILITIES } from '@shared/ipc-channels'
+import {
+  buildDesktopCapabilityManifest,
+  isAllowedDesktopNavigation,
+  resolveDesktopRendererTarget,
+  type DesktopRendererTarget,
+} from './desktop-capabilities'
 
 // 全量多模态·渲染 (2026-06-08): 自定义 scheme 注册成 privileged 必须在 app ready
 // 之前 (Electron 硬约束). handler 本体在 whenReady 里装.
@@ -77,6 +84,14 @@ if (!gotLock) {
   })
 
   app.whenReady().then(async () => {
+    const rendererTarget = resolveDesktopRendererTarget({
+      isPackaged: app.isPackaged,
+      appRoot: app.getAppPath(),
+    })
+    const capabilityManifest = buildDesktopCapabilityManifest({
+      appVersion: app.getVersion(),
+      target: rendererTarget,
+    })
     // Bug 记忆库 phase A+: 启动事件 (版本 + 平台, 方便反查"启动后 X 秒挂的")
     logClientEvent({
       client: 'desktop',
@@ -93,11 +108,11 @@ if (!gotLock) {
     // 麦克风授权: 语音输入(getUserMedia)需要 — Electron 默认拒 media 权限, 显式放行麦克风。
     // 老板自己的本地 app, 只放行 media/audioCapture(麦克风), 不放行摄像头外其他敏感权限。
     try {
-      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-        callback(permission === 'media')  // 'media' 含麦克风(getUserMedia audio)
+      session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
+        callback(permission === 'media' && isAllowedDesktopNavigation(wc.getURL(), rendererTarget))
       })
-      session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
-        permission === 'media')
+      session.defaultSession.setPermissionCheckHandler((wc, permission) =>
+        permission === 'media' && wc !== null && isAllowedDesktopNavigation(wc.getURL(), rendererTarget))
     } catch (e) {
       // eslint-disable-next-line no-console
       console.warn('[main] set mic permission handler failed:', (e as Error).message)
@@ -149,11 +164,18 @@ if (!gotLock) {
     registerOmniFileProtocol()
 
     registerIpcHandlers()
+    ipcMain.handle(IPC_DESKTOP_CAPABILITIES, () => capabilityManifest)
     startRedisSubscriber()
-    const mainWindow = createMainWindow()
-    // BrowserView 整合 切片 1: 主窗口起完立即 init manager + restore 上次的 tab
-    initBrowserViewManager(mainWindow)
-    restoreTabs()
+    const configureWindow = (target: DesktopRendererTarget) => {
+      const window = createMainWindow(target)
+      if (target.mode === 'legacy') {
+        // 旧业务 renderer 只在显式恢复 flag 下初始化它依赖的 WebContentsView tabs。
+        initBrowserViewManager(window)
+        restoreTabs()
+      }
+      return window
+    }
+    configureWindow(rendererTarget)
     createTray(() => BrowserWindow.getAllWindows()[0] || null)
     registerGlobalShortcut(() => BrowserWindow.getAllWindows()[0] || null)
     applyAutostart()
@@ -171,7 +193,7 @@ if (!gotLock) {
     startResumeScheduler()
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
+      if (BrowserWindow.getAllWindows().length === 0) configureWindow(rendererTarget)
     })
   })
 

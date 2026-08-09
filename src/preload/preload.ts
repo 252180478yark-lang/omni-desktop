@@ -67,6 +67,7 @@ import {
   IPC_PLATFORM_LOGIN,
   IPC_PLATFORM_AUTH_STATUS,
   IPC_MEDIA_DOWNLOAD,
+  IPC_DESKTOP_CAPABILITIES,
 } from '@shared/ipc-channels'
 import type {
   SessionState, ChatMessage, RendererPushEvent,
@@ -98,6 +99,7 @@ import type {
   EconLogisticsProvincesResult, EconProfitRankResult, AnalyticsIngestNowResult,
   PlatformLoginResult, PlatformAuthStatusResult,
   IpcMediaDownloadArg, MediaDownloadResult,
+  DesktopCapabilityManifest,
 } from '@shared/types'
 
 const api = {
@@ -240,6 +242,15 @@ const api = {
     ipcRenderer.invoke(IPC_PLATFORM_AUTH_STATUS),
 }
 
-contextBridge.exposeInMainWorld('api', api)
+const desktopHost = {
+  getCapabilities: (): Promise<DesktopCapabilityManifest> =>
+    ipcRenderer.invoke(IPC_DESKTOP_CAPABILITIES),
+}
+
+contextBridge.exposeInMainWorld('omniDesktop', desktopHost)
+if (process.env.OMNI_DESKTOP_LEGACY_RENDERER === '1') {
+  contextBridge.exposeInMainWorld('api', api)
+}
 
 export type OmniDesktopApi = typeof api
+export type OmniDesktopHostApi = typeof desktopHost

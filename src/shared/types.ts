@@ -31,6 +31,37 @@ export interface ClaudeStreamChunk {
   total_cost_usd?: number
 }
 
+export type DesktopCapabilityStatus = 'available' | 'requires_host_bridge' | 'unavailable'
+
+export interface DesktopCapabilityManifest {
+  schemaVersion: 1
+  protocolVersion: 'omni.desktop-host.v1'
+  desktopBuildVersion: string
+  renderer: {
+    kind: 'shared_web' | 'legacy_desktop'
+    route: '/workspace' | null
+    origin: string | null
+    webBuildId: string | null
+    buildCompatibility: 'pending_host_handshake' | 'unverified'
+  }
+  legacyRenderer: {
+    available: true
+    enabled: boolean
+    recoveryFlag: 'OMNI_DESKTOP_LEGACY_RENDERER'
+  }
+  security: {
+    loopbackOnly: true
+    rawProjectPathsExposed: false
+    fullLegacyIpcExposed: boolean
+    hostActionsEnabled: false
+  }
+  capabilities: Array<{
+    id: 'desktop.tray' | 'desktop.shortcuts' | 'desktop.recovery' | 'host.provider_adapter' | 'host.local_files' | 'host.visible_auth'
+    status: DesktopCapabilityStatus
+    transport: 'electron_main' | 'localhost_host_bridge'
+  }>
+}
+
 // === 前端渲染用的统一消息结构 ===
 export interface ChatMessage {
   id: string

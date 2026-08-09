@@ -18,6 +18,7 @@ export const IPC_OMNI_START = 'omni:start'
 export const IPC_OMNI_STOP = 'omni:stop'
 export const IPC_OMNI_STATUS = 'omni:status'
 export const IPC_PUSH_EVENT = 'renderer:push'
+export const IPC_DESKTOP_CAPABILITIES = 'desktop:capabilities'
 // === BrowserView 整合 切片 1: tab 操作 ===
 export const IPC_TAB_CREATE = 'tab:create'
 export const IPC_TAB_CLOSE = 'tab:close'

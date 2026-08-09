@@ -1,0 +1,221 @@
+schema_version: 3
+change_id: 2026-08-10-unified-ai-workbench-desktop-w6
+title: Converge Desktop W6 on the shared Web renderer
+state: GRAPH_DIFF_READY
+created_at: '2026-08-09T18:26:00Z'
+updated_at: '2026-08-09T18:41:43Z'
+feature_refs:
+- feature_id: omni-unified-ai-workbench-desktop-w6
+  feature_ref: prd:2026-08-02-omni-unified-ai-workbench-prd:v1.3:W6:sha256:cfdc88d68e985c0801dfbc9ab1bccfc7b5a36059b8d5bd0feab4cf74687622bd
+before_snapshot:
+  ref: git:c80bbfb4ad69b590f2f4a911b095859bc8e1c0a6
+delivery:
+  authority: ci_attestation
+  base_commit: c80bbfb4ad69b590f2f4a911b095859bc8e1c0a6
+risk:
+  level: R2
+  contract_profile: full
+  reasons:
+  - The Desktop main renderer, preload exposure, navigation boundary and Host capability contract change together.
+  - Loading a remote Web renderer with the legacy full IPC bridge would expose duplicate business APIs to any allowed navigation target.
+  external_effects: []
+  scope_deltas: []
+  approval:
+    required: false
+    gate_ref: ''
+intent:
+  problem: Desktop currently starts its independent React Chat/BI/Skill renderer and only embeds Web pages as secondary WebContentsView tabs, leaving two main business renderers and two information architectures. It has no protocol/build capability manifest, no explicit Host-only preload boundary, and no automated cross-surface or legacy-flag evidence.
+  expected_outcome: Desktop starts the same loopback Web /workspace renderer as browsers, exposes only a versioned minimal Desktop Host manifest to that renderer, keeps the old renderer behind OMNI_DESKTOP_LEGACY_RENDERER=1, blocks navigation from carrying the preload bridge to untrusted origins, and proves the normal/fallback paths with unit/build/Electron tests.
+  user_visible_behavior:
+  - Opening Desktop shows the same /workspace business UI and route semantics as a browser rather than the duplicate native Chat/BI home.
+  - Desktop-only capability state is discoverable through window.omniDesktop.getCapabilities and is disabled/unverified until required build identity is present.
+  - Setting OMNI_DESKTOP_LEGACY_RENDERER=1 restores the previous renderer without deleting it; default Web failure remains explicit and does not silently switch business UI.
+current_chain:
+  nodes:
+  - app:omni-desktop
+  - component:electron.BrowserWindow
+  - renderer:desktop.legacy-react
+  - renderer:web.next-workspace
+  - bridge:desktop.preload
+  - service:desktop.host-capabilities
+  - service:localhost.host-bridge
+  edges:
+  - app:omni-desktop -> component:electron.BrowserWindow
+  - component:electron.BrowserWindow -> renderer:desktop.legacy-react
+  - renderer:desktop.legacy-react -> renderer:web.next-workspace
+  - bridge:desktop.preload -> service:desktop.host-capabilities
+  evidence:
+  - src/main/window.ts loads localhost:5173 or dist-renderer/index.html as the primary window.
+  - src/main/browser-view-manager.ts loads localhost:3000 only as child tab views under the legacy renderer.
+  - src/preload/preload.ts exposes the complete business IPC API unconditionally and has no versioned capability manifest.
+  - Existing Electron smoke tests assert the legacy welcome/settings UI and do not compare browser/Desktop renderer identity or fallback.
+scope:
+  pages:
+  - route:/workspace?surface=desktop
+  apis: []
+  mcp_tools: []
+  services:
+  - service:desktop.window-target
+  - service:desktop.host-capabilities
+  - bridge:desktop.preload
+  database: []
+  data_sources:
+  - source:loopback.web-renderer
+  - source:desktop.environment-build-identity
+  states_workflows:
+  - state:desktop_renderer.shared_web_legacy_flag
+  - state:desktop_host_capability.available_requires_host_bridge_unverified
+  tests:
+  - test:desktop/window-target
+  - test:desktop/capability-manifest
+  - test:desktop/cross-surface-electron
+  - test:desktop/legacy-fallback
+  docs:
+  - README.md
+  - docs/dev-changes/2026-08-10-unified-ai-workbench-desktop-w6
+planned_changes:
+- id: DW6-CHG-001
+  action: modify
+  kind: page
+  node_id: component:electron.BrowserWindow
+  paths:
+  - src/main/window.ts
+  - src/main/main.ts
+  - tests/unit/window.test.ts
+  upstream:
+  - app:omni-desktop
+  downstream:
+  - renderer:web.next-workspace
+  - renderer:desktop.legacy-react
+  contract_change: compatible
+  verification_ids:
+  - DW6-VER-001
+  - DW6-VER-004
+- id: DW6-CHG-002
+  action: add
+  kind: service
+  node_id: service:desktop.host-capabilities
+  paths:
+  - src/main/desktop-capabilities.ts
+  - src/shared/ipc-channels.ts
+  - src/shared/types.ts
+  - src/preload/preload.ts
+  - src/renderer/global.d.ts
+  - tests/unit/desktop-capabilities.test.ts
+  upstream:
+  - renderer:web.next-workspace
+  downstream:
+  - service:localhost.host-bridge
+  contract_change: compatible
+  verification_ids:
+  - DW6-VER-002
+  - DW6-VER-003
+- id: DW6-CHG-003
+  action: modify
+  kind: test
+  node_id: test:desktop/cross-surface-electron
+  paths:
+  - tests/e2e/smoke.spec.ts
+  - tests/e2e/w6-shared-renderer.spec.ts
+  - package.json
+  upstream:
+  - renderer:web.next-workspace
+  downstream:
+  - component:electron.BrowserWindow
+  contract_change: none
+  verification_ids:
+  - DW6-VER-004
+- id: DW6-CHG-004
+  action: modify
+  kind: docs
+  node_id: docs:desktop-w6-operations
+  paths:
+  - README.md
+  - docs/dev-changes/2026-08-10-unified-ai-workbench-desktop-w6/**
+  upstream: []
+  downstream:
+  - app:omni-desktop
+  contract_change: none
+  verification_ids:
+  - DW6-VER-005
+allowed_unplanned_paths: []
+compatibility:
+  api:
+    status: compatible
+    strategy: Add window.omniDesktop as a versioned minimal bridge; retain window.api only when the explicit legacy renderer flag is enabled.
+  database:
+    status: not_applicable
+    strategy: No schema, query or persistent business state change.
+  workflow:
+    status: compatible
+    strategy: Existing native renderer and BrowserView tabs remain intact behind one recovery flag; default startup changes to shared Web.
+  data_source:
+    status: compatible
+    strategy: Default Web origin remains loopback-only and configurable; invalid/non-loopback origins fail closed to the canonical loopback target.
+graph_acceptance:
+  required_edges:
+  - from: component:electron.BrowserWindow
+    to: renderer:web.next-workspace
+    relation: primary-loads
+  - from: renderer:web.next-workspace
+    to: service:desktop.host-capabilities
+    relation: reads-versioned-manifest
+  - from: service:desktop.host-capabilities
+    to: service:localhost.host-bridge
+    relation: declares-probe-required-capabilities
+  - from: state:desktop_renderer.shared_web_legacy_flag
+    to: renderer:desktop.legacy-react
+    relation: explicit-recovery-only
+  allowed_unknowns:
+  - Host/provider capability health is unverified until the Web renderer completes its localhost handshake.
+  - Web build compatibility is unverified when OMNI_WEB_BUILD_ID is absent, and Host actions must not be reported enabled.
+  forbidden_orphans:
+  - service:desktop.host-capabilities
+  - renderer:desktop.legacy-react
+risks:
+- id: DW6-RISK-001
+  description: A malicious navigation could inherit the Desktop preload bridge.
+  mitigation: Restrict in-window navigation to the selected loopback origin, deny new Electron windows, and expose only the minimal manifest bridge in shared-Web mode.
+- id: DW6-RISK-002
+  description: Automatic fallback could hide a Web outage and recreate two active business interfaces.
+  mitigation: Do not silently fallback; keep the old renderer only behind the explicit environment flag and test its target selection.
+- id: DW6-RISK-003
+  description: Static capability claims could report Host actions available despite build/Host mismatch.
+  mitigation: Separate shell-available capabilities from requires_host_bridge and mark hostActionsEnabled false unless a Web build identity is supplied.
+out_of_scope:
+- No physical deletion of the legacy renderer, native IPC handlers, BrowserViewManager, business data, settings, or user history.
+- No new account/token/RBAC system, provider fallback change, Host Bridge schema change, migration, external publication or auto-update.
+- No claim that repository delivery alone establishes current-user Host/hook trust.
+rollback:
+  strategy: Set OMNI_DESKTOP_LEGACY_RENDERER=1 to restore the prior renderer immediately; revert W6 files to restore it as default.
+  data_recovery: No database or user-state conversion occurs; existing settings, sessions and tab state remain untouched.
+verification_plan:
+- id: DW6-VER-001
+  layer: unit
+  command: npm run test:unit -- --run tests/unit/window.test.ts
+  proves: Default/override/invalid origin and explicit legacy target selection are deterministic and loopback-only.
+  required: true
+- id: DW6-VER-002
+  layer: unit
+  command: npm run test:unit -- --run tests/unit/desktop-capabilities.test.ts
+  proves: Manifest protocol/build/renderer/capability/legacy/raw-path contracts are truthful.
+  required: true
+- id: DW6-VER-003
+  layer: build
+  command: npm run build
+  proves: Main, preload, shared types and retained legacy renderer compile together.
+  required: true
+- id: DW6-VER-004
+  layer: electron-e2e
+  command: npm run test:e2e
+  proves: Electron loads the same loopback /workspace source as browser HTTP, exposes only the minimal bridge by default, blocks untrusted navigation, and restores legacy exposure only under the flag.
+  required: true
+- id: DW6-VER-005
+  layer: static
+  command: npm run test:unit && git diff --check
+  proves: Existing Desktop behavior retained by the compatibility flag has no unit regression or whitespace defect.
+  required: true
+lock:
+  locked_at: '2026-08-09T18:25:07Z'
+  locked_by: codex
+  rationale: W6 scope is isolated to the Desktop repository and locks the shared renderer, minimal capability bridge, loopback navigation, explicit legacy flag, tests and rollback before product edits.

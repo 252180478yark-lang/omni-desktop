@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
-import { Maximize2, VideoOff } from 'lucide-react'
+import { Maximize2, VideoOff, Download } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { downloadAttachment } from './download'
 
 interface Props {
   url: string
@@ -93,6 +94,21 @@ export function VideoAttachment({ url, thumbnail_url, poster, label }: Props) {
         style={{ top: label ? '2.5rem' : '0.5rem' }}
       >
         <Maximize2 className="w-3.5 h-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => downloadAttachment(url, label)}
+        aria-label="下载视频"
+        title="下载"
+        className={cn(
+          'absolute right-2 w-7 h-7 rounded-full',
+          'flex items-center justify-center',
+          'bg-black/45 hover:bg-black/65 text-white',
+          'transition-colors',
+        )}
+        style={{ top: label ? '2.5rem' : '0.5rem' }}
+      >
+        <Download className="w-3.5 h-3.5" />
       </button>
     </div>
   )

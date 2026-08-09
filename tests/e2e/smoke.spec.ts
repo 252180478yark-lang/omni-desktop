@@ -1,23 +1,37 @@
-import { test, expect, _electron as electron } from '@playwright/test'
+import { createServer, type Server } from 'node:http'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { test, expect, _electron as electron } from '@playwright/test'
 
-test('omni-desktop launches and shows welcome screen', async () => {
+const appRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+
+async function startWebRenderer(): Promise<{ origin: string; close: () => Promise<void> }> {
+  const server: Server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    response.end('<!doctype html><main data-business-renderer="shared-web">Omni Workspace</main>')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('failed to bind test Web renderer')
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  }
+}
+
+test('omni-desktop starts the shared workspace renderer', async () => {
+  const web = await startWebRenderer()
   const app = await electron.launch({
-    args: [path.join(__dirname, '../..')],
+    args: [appRoot],
+    env: { ...process.env, OMNI_WEB_ORIGIN: web.origin, OMNI_DESKTOP_LEGACY_RENDERER: '0' },
     timeout: 30000,
   })
-  const window = await app.firstWindow()
-  await window.waitForSelector('text=/早上好|中午好|下午好|晚上好|你好|熬夜呢/', { timeout: 30000 })
-  await expect(window.locator('text=/今天想跟 omni 聊点啥/')).toBeVisible()
-  await app.close()
-})
-
-test('omni-desktop can open settings panel', async () => {
-  const app = await electron.launch({ args: [path.join(__dirname, '../..')], timeout: 30000 })
-  const window = await app.firstWindow()
-  await window.waitForSelector('aside', { timeout: 30000 })
-  await window.locator('aside').hover()
-  await window.locator('button[title="设置"]').click()
-  await expect(window.locator('text=设置').first()).toBeVisible()
-  await app.close()
+  try {
+    const window = await app.firstWindow()
+    await expect(window.locator('[data-business-renderer="shared-web"]')).toBeVisible()
+    expect(new URL(window.url()).pathname).toBe('/workspace')
+  } finally {
+    await app.close()
+    await web.close()
+  }
 })

@@ -15,6 +15,8 @@ interface Props {
   currentId: string | null
   onSelectSession: (id: string | null) => void
   onOpenSettings: () => void
+  /** 流内技能菜单卡: 选中「技能菜单」命令后关 palette、在消息流里插全菜单卡 */
+  onOpenSkillMenu: () => void
 }
 
 interface Command {
@@ -45,7 +47,7 @@ interface Command {
  *
  * 风格参考 VS Code Cmd+Shift+P / Linear Cmd+K — claude 米白底 + 锈橙 accent.
  */
-export function CommandPalette({ open, onClose, currentId, onSelectSession, onOpenSettings }: Props) {
+export function CommandPalette({ open, onClose, currentId, onSelectSession, onOpenSettings, onOpenSkillMenu }: Props) {
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const [sessions, setSessions] = useState<SessionState[]>([])
@@ -79,6 +81,14 @@ export function CommandPalette({ open, onClose, currentId, onSelectSession, onOp
           const s = await window.api.createSession({})
           onSelectSession(s.id)
         },
+      },
+      {
+        id: 'skill-menu',
+        label: '技能菜单',
+        hint: '在对话里选技能、填参数、直接跑 (Ctrl+J)',
+        keywords: 'skill picker menu run 技能 菜单 面板 j',
+        icon: Sparkles,
+        action: () => onOpenSkillMenu(),
       },
     ]
     // preset tabs 6 个 (icon 跟着 preset)
@@ -130,7 +140,7 @@ export function CommandPalette({ open, onClose, currentId, onSelectSession, onOp
       action: () => onOpenSettings(),
     })
     return list
-  }, [createTabFromPreset, switchTab, setTheme, resolved, onSelectSession, onOpenSettings])
+  }, [createTabFromPreset, switchTab, setTheme, resolved, onSelectSession, onOpenSettings, onOpenSkillMenu])
 
   /** 最近 session (倒序 5 条; 排除当前 session) */
   const sessionCommands: Command[] = useMemo(() => {

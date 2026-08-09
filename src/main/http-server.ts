@@ -210,7 +210,7 @@ export async function startHttpServer(port: number, token: string): Promise<Http
         res.status(409).json({ error: 'session_not_open', hint: 'POST /api/sessions/:id/open first' })
         return
       }
-      const runner = mgr.spawn(sessionId, prompt)
+      const runner = await mgr.spawn(sessionId, prompt)
       streamRunnerToAll(runner, sessionId)
       res.json({ ok: true })
     } catch (err) {

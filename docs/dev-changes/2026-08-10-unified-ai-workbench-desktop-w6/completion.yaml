@@ -1,0 +1,125 @@
+schema_version: 3
+change_id: 2026-08-10-unified-ai-workbench-desktop-w6
+state: GRAPH_DIFF_READY
+actual_changes:
+- id: DW6-ACT-001
+  planned_change_id: DW6-CHG-001
+  summary: Made the loopback Web /workspace renderer the primary BrowserWindow target, restricted navigation and new windows, and initialized legacy BrowserView tabs only in explicit recovery mode.
+  paths:
+  - src/main/window.ts
+  - src/main/main.ts
+  - tests/unit/window.test.ts
+- id: DW6-ACT-002
+  planned_change_id: DW6-CHG-002
+  summary: Added the versioned Desktop Host capability manifest and exposed only its minimal read bridge by default; the complete legacy IPC surface is now recovery-flag-only.
+  paths:
+  - src/main/desktop-capabilities.ts
+  - src/shared/ipc-channels.ts
+  - src/shared/types.ts
+  - src/preload/preload.ts
+  - src/renderer/global.d.ts
+  - tests/unit/desktop-capabilities.test.ts
+- id: DW6-ACT-003
+  planned_change_id: DW6-CHG-003
+  summary: Replaced legacy UI smoke assumptions with real Electron tests for shared HTTP source identity, context marker, minimal preload, cross-origin navigation denial and explicit legacy restoration.
+  paths:
+  - tests/e2e/smoke.spec.ts
+  - tests/e2e/w6-shared-renderer.spec.ts
+  - package.json
+- id: DW6-ACT-004
+  planned_change_id: DW6-CHG-004
+  summary: Documented the shared renderer startup, capability boundary, truthful failure behavior and reversible legacy environment flag.
+  paths:
+  - README.md
+  - docs/dev-changes/2026-08-10-unified-ai-workbench-desktop-w6/impact.yaml
+  - docs/dev-changes/2026-08-10-unified-ai-workbench-desktop-w6/completion.yaml
+contract_delta: []
+verification_results:
+- id: DW6-VER-001
+  command: npm run test:unit -- --run tests/unit/window.test.ts
+  status: passed
+  exit_code: 0
+  evidence: 4 target/navigation tests passed, covering canonical shared URL, loopback override, remote-origin rejection and explicit legacy selection.
+- id: DW6-VER-002
+  command: npm run test:unit -- --run tests/unit/desktop-capabilities.test.ts
+  status: passed
+  exit_code: 0
+  evidence: 2 manifest tests passed for protocol/build truth, probe-gated Host abilities, no raw paths and disclosed recovery mode.
+- id: DW6-VER-003
+  command: npm run build
+  status: passed
+  exit_code: 0
+  evidence: Main and preload TypeScript compiled, aliases resolved, and Vite generated the retained legacy renderer successfully.
+- id: DW6-VER-004
+  command: npm run test:e2e
+  status: passed
+  exit_code: 0
+  evidence: Production build plus 4 Electron tests passed; they prove shared browser HTTP source/context, minimal bridge, cross-origin denial, visible Web failure without silent fallback and explicit legacy recovery.
+- id: DW6-VER-005
+  command: npm run test:unit && git diff --check
+  status: passed
+  exit_code: 0
+  evidence: All 5 unit files and 36 tests passed; diff check reported no whitespace errors.
+graph_diff:
+  status: clean
+  snapshot_before: git:c80bbfb4ad69b590f2f4a911b095859bc8e1c0a6
+  snapshot_after: sha256:49e8f3b1c1e67c8ee6a377cd0c8772e20a6835fbdb09ffa8878b97b57ae33ecd
+  snapshot_evidence: The after digest binds the deterministic Desktop target and capability contract; build, 36 unit tests and 4 Electron tests bind it to the retained main/preload/renderer chain.
+  added_nodes:
+  - service:desktop.host-capabilities
+  - state:desktop_renderer.shared_web_legacy_flag
+  modified_nodes:
+  - component:electron.BrowserWindow
+  - bridge:desktop.preload
+  removed_nodes: []
+  added_edges:
+  - component:electron.BrowserWindow primary-loads renderer:web.next-workspace
+  - renderer:web.next-workspace reads-versioned-manifest service:desktop.host-capabilities
+  - service:desktop.host-capabilities declares-probe-required-capabilities service:localhost.host-bridge
+  - state:desktop_renderer.shared_web_legacy_flag explicit-recovery-only renderer:desktop.legacy-react
+  removed_edges: []
+  required_edges:
+  - from: component:electron.BrowserWindow
+    to: renderer:web.next-workspace
+    relation: primary-loads
+    status: present
+    evidence: Electron opens /workspace?surface=desktop from the same loopback HTTP source fetched by the browser assertion.
+  - from: renderer:web.next-workspace
+    to: service:desktop.host-capabilities
+    relation: reads-versioned-manifest
+    status: present
+    evidence: Shared mode exposes window.omniDesktop.getCapabilities and withholds window.api; E2E reads protocol omni.desktop-host.v1.
+  - from: service:desktop.host-capabilities
+    to: service:localhost.host-bridge
+    relation: declares-probe-required-capabilities
+    status: present
+    evidence: Provider, local-file and visible-auth entries remain requires_host_bridge and hostActionsEnabled remains false.
+  - from: state:desktop_renderer.shared_web_legacy_flag
+    to: renderer:desktop.legacy-react
+    relation: explicit-recovery-only
+    status: present
+    evidence: Recovery E2E requires OMNI_DESKTOP_LEGACY_RENDERER=1 and proves legacy renderer plus full IPC exposure; unavailable Web does not activate it.
+  orphan_nodes: []
+  unknowns:
+  - node_or_edge: service:localhost.host-bridge -> capability:provider-files-visible-auth
+    reason: W6 declares the probe boundary but does not fabricate runtime Host Bridge health or compatibility.
+    owner: omni-host-bridge
+    expires_at: '2026-08-31T00:00:00Z'
+    accepted: true
+exceptions:
+- id: DW6-EXCEPTION-001
+  status: inherited_baseline_debt
+  description: npm run lint is not executable on the base because ESLint 10 requires eslint.config.* and this repository has none; TypeScript/Vite build, all 36 unit tests and all 4 Electron E2E tests pass.
+- id: DW6-EXCEPTION-002
+  status: delivery_boundary
+  description: This branch is a GRAPH_DIFF_READY candidate; no merge, release packaging, publication or external CI attestation is claimed.
+delivery:
+  status: ready_for_ci
+rollback:
+  verified: true
+  evidence: OMNI_DESKTOP_LEGACY_RENDERER=1 passed real Electron recovery, restoring the retained renderer and complete legacy bridge without migrating or deleting settings, sessions or tab state.
+final:
+  status: pending
+  completed_at: null
+  completed_by: null
+  summary: Desktop W6 is a verified shared-Web renderer candidate with a minimal versioned Host boundary, truthful failure behavior and tested legacy recovery; CI delivery remains external.

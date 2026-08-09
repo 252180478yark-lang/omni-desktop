@@ -1,15 +1,22 @@
 // src/main/window.ts
 import { BrowserWindow, app } from 'electron'
 import path from 'node:path'
-
-const isDev = !app.isPackaged
-const RENDERER_DEV_URL = 'http://localhost:5173'
+import {
+  isAllowedDesktopNavigation,
+  resolveDesktopRendererTarget,
+  type DesktopRendererTarget,
+} from './desktop-capabilities'
 
 let _quitting = false
 
 export function setQuitting(v: boolean): void { _quitting = v }
 
-export function createMainWindow(): BrowserWindow {
+export function createMainWindow(
+  target: DesktopRendererTarget = resolveDesktopRendererTarget({
+    isPackaged: app.isPackaged,
+    appRoot: app.getAppPath(),
+  }),
+): BrowserWindow {
   const appRoot = app.getAppPath()
   const preloadPath = path.join(appRoot, 'dist-preload', 'preload', 'preload.js')
 
@@ -31,6 +38,12 @@ export function createMainWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => win.show())
 
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!isAllowedDesktopNavigation(url, target)) event.preventDefault()
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
+
   win.on('close', (e) => {
     if (!_quitting) {
       e.preventDefault()
@@ -38,13 +51,12 @@ export function createMainWindow(): BrowserWindow {
     }
   })
 
-  if (isDev) {
-    win.loadURL(RENDERER_DEV_URL)
-    win.webContents.openDevTools({ mode: 'detach' })
+  if ('url' in target) {
+    win.loadURL(target.url)
   } else {
-    const indexPath = path.join(appRoot, 'dist-renderer', 'index.html')
-    win.loadFile(indexPath)
-    // 生产模式临时开 devtools 让老板看 renderer console 错，验证 OK 后下版删
+    win.loadFile(target.file)
+  }
+  if (process.env.OMNI_DEVTOOLS === '1') {
     win.webContents.openDevTools({ mode: 'detach' })
   }
 

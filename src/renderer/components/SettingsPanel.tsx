@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { X, CheckCircle2, AlertCircle, FolderOpen } from 'lucide-react'
-import type { AppSettings } from '@shared/types'
+import { X, CheckCircle2, AlertCircle, FolderOpen, Cpu } from 'lucide-react'
+import type { AppSettings, ClaudeEffortLevel } from '@shared/types'
+import { ToolModelsModal } from './ToolModelsModal'
 import { cn } from '@/lib/cn'
 
 interface Props {
@@ -8,14 +9,32 @@ interface Props {
   onClose: () => void
 }
 
+// 主大脑模型预设 (2026-06-12 实查 claude --help: --model 收别名或全名)。
+// '' = 默认 (跟随订阅 / 终端 /model 设置), '__custom__' = 手填逃生口。
+const MODEL_PRESETS = [
+  'claude-fable-5',
+  'claude-opus-4-8',
+  'claude-sonnet-4-6',
+  'claude-haiku-4-5-20251001',
+]
+// claude --help 实查的 5 档 effort
+const EFFORT_LEVELS: ClaudeEffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
 export function SettingsPanel({ open, onClose }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null)
   const [detected, setDetected] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  // 主大脑模型下拉选了「✏️ 自定义」但还没填值时也要保持输入框展开
+  const [customModelMode, setCustomModelMode] = useState(false)
+  // 工具模型配置面板 (2026-06-12)
+  const [toolModelsOpen, setToolModelsOpen] = useState(false)
 
   useEffect(() => {
     if (!open) return
-    window.api.getSettings().then(setSettings)
+    window.api.getSettings().then((s) => {
+      setSettings(s)
+      setCustomModelMode(!!s.claudeModel && !MODEL_PRESETS.includes(s.claudeModel))
+    })
     window.api.detectClaude().then(setDetected)
   }, [open])
 
@@ -118,6 +137,81 @@ export function SettingsPanel({ open, onClose }: Props) {
           </section>
 
           <section>
+            <label className="block text-sm font-medium text-gemini mb-2">🧠 主大脑（claude 对话模型）</label>
+            <div className="space-y-2">
+              <select
+                value={customModelMode ? '__custom__' : (settings.claudeModel || '')}
+                onChange={(e) => {
+                  const v = e.target.value
+                  if (v === '__custom__') {
+                    setCustomModelMode(true)
+                    return
+                  }
+                  setCustomModelMode(false)
+                  setSettings({ ...settings, claudeModel: v || null })
+                  save({ claudeModel: v || null })
+                }}
+                className="w-full px-3 py-2 text-sm rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
+              >
+                <option value="">默认（跟随订阅）</option>
+                {MODEL_PRESETS.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+                <option value="__custom__">✏️ 自定义…</option>
+              </select>
+              {customModelMode && (
+                <input
+                  value={settings.claudeModel || ''}
+                  onChange={(e) => setSettings({ ...settings, claudeModel: e.target.value || null })}
+                  onBlur={() => save({ claudeModel: settings.claudeModel?.trim() || null })}
+                  placeholder="模型全名或别名，如 claude-fable-5 / fable / opus"
+                  className="w-full px-3 py-2 text-xs font-mono rounded-lg bg-gemini border border-gemini focus:outline-none focus:border-indigo-300 text-gemini"
+                />
+              )}
+              <div>
+                <div className="text-xs text-gemini-soft mb-1.5">思考力度（effort）</div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {([null, ...EFFORT_LEVELS] as (ClaudeEffortLevel | null)[]).map((lvl) => (
+                    <button
+                      key={lvl || 'default'}
+                      onClick={() => {
+                        setSettings({ ...settings, claudeEffort: lvl })
+                        save({ claudeEffort: lvl })
+                      }}
+                      className={cn(
+                        'px-2.5 py-1.5 text-xs rounded-lg border transition-colors',
+                        (settings.claudeEffort || null) === lvl
+                          ? 'bg-indigo-500 text-white border-indigo-500'
+                          : 'bg-gemini border-gemini text-gemini hover:bg-gemini-soft',
+                      )}
+                    >
+                      {lvl || '默认'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="text-xs text-gemini-weak">
+                下一个新会话（下一条消息 spawn）生效，正在跑的任务不受影响。模型/effort 都映射
+                claude CLI 的 --model / --effort（effort 档位：low / medium / high / xhigh / max）。
+              </div>
+            </div>
+          </section>
+
+          <section>
+            <label className="block text-sm font-medium text-gemini mb-2">工具内部模型</label>
+            <button
+              onClick={() => setToolModelsOpen(true)}
+              className="w-full px-3 py-2 text-sm rounded-lg bg-gemini border border-gemini hover:bg-gemini-soft text-gemini inline-flex items-center justify-center gap-2"
+            >
+              <Cpu className="w-4 h-4" />
+              ⚙️ 工具模型配置…
+            </button>
+            <div className="mt-1 text-xs text-gemini-weak">
+              卖点 / 圈包 / 经营分析等工具内部调用的大模型（保存即热生效）；跟上面主大脑互不影响。
+            </div>
+          </section>
+
+          <section>
             <label className="block text-sm font-medium text-gemini mb-2">显示名字（Welcome 屏用）</label>
             <input
               value={settings.username}
@@ -152,7 +246,7 @@ export function SettingsPanel({ open, onClose }: Props) {
               </button>
             </div>
             <div className="mt-1 text-xs text-gemini-weak">
-              默认 E:\agent\omni — 这是关键：cwd 落 omni 才能拿到 .claude/skills/ 下 7 个业务 skill
+              默认 E:\agent\omni — 这是关键：cwd 落 omni 才能拿到 .claude/skills/ 下 11 个业务 skill
               （cost-luru / sku-pipeline / product-analysis 等）。用户级 ~/.claude/skills/ 55 个公共 skill
               跟 cwd 无关永远可用。
             </div>
@@ -209,6 +303,11 @@ export function SettingsPanel({ open, onClose }: Props) {
             <div className="text-xs text-gemini-weak text-center">保存中...</div>
           )}
         </div>
+      </div>
+      {/* 工具模型配置面板: 作为 overlay 的兄弟节点渲染在同一 fixed 层上方
+          (嵌进 overlay 里点击会冒泡到 onClose 把设置面板一起关掉) */}
+      <div onClick={(e) => e.stopPropagation()}>
+        <ToolModelsModal open={toolModelsOpen} onClose={() => setToolModelsOpen(false)} />
       </div>
     </div>
   )

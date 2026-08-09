@@ -1,6 +1,6 @@
 # omni-desktop
 
-omni agent chat 桌面 app（Electron + Gemini 风 UI），是 [omni-vibe](https://github.com/252180478yark-lang/omni) AI 工作台的本机入口。
+omni 工作台桌面 Host（Electron），是 [omni-vibe](https://github.com/252180478yark-lang/omni) 统一 Web 工作台的本机入口。
 
 ## 截图
 
@@ -70,7 +70,18 @@ npm install
 npm run dev
 ```
 
-vite 跑在 5173，electron 自动连。改 renderer 代码 HMR；改 main 代码要重启 (Ctrl+C 后 `npm run dev`)。
+默认情况下 Electron 直接加载 `http://localhost:3000/workspace?surface=desktop`，与浏览器共享同一业务 renderer；请先启动 omni Web。改 main/preload 代码后需要重启 Electron。
+
+Desktop 只向共享 Web 暴露 `window.omniDesktop.getCapabilities()`，用于读取版本化 Host 能力清单。旧的 `window.api` 业务 IPC 不会暴露给共享 Web，文件、provider 和可见登录等能力在 Host Bridge 完成探测前保持 `requires_host_bridge`，不会被伪报为可用。
+
+可选环境变量：
+
+- `OMNI_WEB_ORIGIN`：共享 Web 地址，仅接受 loopback origin，默认 `http://localhost:3000`。
+- `OMNI_WEB_BUILD_ID`：Web 构建标识；仅用于握手前声明，不会自动把 Host 能力标为可用。
+- `OMNI_DESKTOP_LEGACY_RENDERER=1`：故障恢复时显式启用保留的旧 renderer 和旧 IPC。
+- `OMNI_LEGACY_RENDERER_URL`：开发态旧 renderer 地址，默认 `http://localhost:5173`。
+
+共享 Web 不可用时会显示真实加载失败，不会静默切回旧界面。需要恢复时退出 Desktop，设置 `OMNI_DESKTOP_LEGACY_RENDERER=1` 后重启；故障解除后移除该变量并重启，即回到统一 Web renderer。旧 renderer 未被物理删除，也没有迁移或改写用户数据。
 
 ### 打包
 
@@ -94,18 +105,16 @@ npm run test:e2e
 ┌─────────────────────────────────────────────┐
 │ Electron App (omni-desktop)                 │
 │ ┌─────────────────────────────────────────┐ │
-│ │ Renderer Process (Chromium + React)     │ │
-│ │ • Gemini 风 UI                          │ │
-│ │ • useAgentChat hook via IPC             │ │
+│ │ Shared Web Renderer (/workspace)         │ │
+│ │ • 与浏览器共享业务 UI、路由和上下文      │ │
+│ │ • 只读取版本化 Desktop Host 能力清单      │ │
 │ └─────────────────────────────────────────┘ │
 │         ↕ Electron IPC                      │
 │ ┌─────────────────────────────────────────┐ │
 │ │ Main Process (Node)                     │ │
-│ │ • Claude CLI subprocess spawn           │ │
-│ │ • Session manager (LRU + ttl)           │ │
-│ │ • PG 直连 (mcp.agent_sessions)         │ │
-│ │ • Redis subscribe (human gate)          │ │
+│ │ • 最小 capability manifest bridge       │ │
 │ │ • Tray + global shortcut + autostart    │ │
+│ │ • 旧 renderer 仅作显式恢复路径           │ │
 │ └─────────────────────────────────────────┘ │
 └──────────────────┬──────────────────────────┘
                    │ HTTP + MCP

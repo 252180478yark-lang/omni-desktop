@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { ImageOff } from 'lucide-react'
+import { ImageOff, Download } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { Lightbox } from './Lightbox'
+import { downloadAttachment } from './download'
 
 interface Props {
   url: string
@@ -46,28 +47,44 @@ export function ImageAttachment({ url, thumbnail_url, alt }: Props) {
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className={cn(
-          'block overflow-hidden p-0',
-          'rounded-claude-md',
-          'border border-claude-border dark:border-claude-borderDark',
-          'bg-claude-card dark:bg-claude-cardDark',
-          'hover:border-claude-accentSoft dark:hover:border-claude-accentSoftDark',
-          'transition-colors',
-        )}
-        aria-label={alt ? `预览图片: ${alt}` : '预览图片'}
-      >
-        <img
-          src={src}
-          alt={alt || 'image'}
-          className="max-w-md max-h-72 w-auto h-auto object-contain block"
-          loading="lazy"
-          onError={() => setBroken(true)}
-          draggable={false}
-        />
-      </button>
+      <div className="relative inline-block group">
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className={cn(
+            'block overflow-hidden p-0',
+            'rounded-claude-md',
+            'border border-claude-border dark:border-claude-borderDark',
+            'bg-claude-card dark:bg-claude-cardDark',
+            'hover:border-claude-accentSoft dark:hover:border-claude-accentSoftDark',
+            'transition-colors',
+          )}
+          aria-label={alt ? `预览图片: ${alt}` : '预览图片'}
+        >
+          <img
+            src={src}
+            alt={alt || 'image'}
+            className="max-w-md max-h-72 w-auto h-auto object-contain block"
+            loading="lazy"
+            onError={() => setBroken(true)}
+            draggable={false}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => { e.stopPropagation(); downloadAttachment(url, alt) }}
+          aria-label="下载图片"
+          title="下载"
+          className={cn(
+            'absolute top-2 right-2 w-7 h-7 rounded-full',
+            'flex items-center justify-center',
+            'bg-black/45 hover:bg-black/65 text-white',
+            'opacity-0 group-hover:opacity-100 transition-opacity',
+          )}
+        >
+          <Download className="w-3.5 h-3.5" />
+        </button>
+      </div>
 
       {open && <Lightbox src={url} alt={alt} onClose={() => setOpen(false)} />}
     </>

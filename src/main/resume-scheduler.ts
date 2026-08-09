@@ -46,7 +46,7 @@ async function tickOnce(): Promise<void> {
           projectDir: row.project_dir,
         })
         sess.claudeSessionId = row.claude_session_id
-        const runner = mgr.spawn(row.session_id, row.resume_prompt)
+        const runner = await mgr.spawn(row.session_id, row.resume_prompt)
         streamRunnerToAll(runner, row.session_id)
         await pool.query(
           `UPDATE orch.scheduled_resumes SET status = 'completed', completed_at = NOW() WHERE id = $1`,
@@ -74,9 +74,39 @@ async function tickOnce(): Promise<void> {
   }
 }
 
+/**
+ * 启动期回收上次崩溃残留的 'running' 行。
+ *
+ * 一行被标 'running' 后、还没来得及标 completed/failed 时进程挂了（崩溃/强杀），
+ * 这行就永远卡在 'running'——v_resumes_due 不再选它（它只选 pending），老板那条
+ * "3 点续跑"于是静默丢失，且查不出原因。
+ *
+ * 单实例锁保证启动这一刻没有任何 resume 真在跑，所以此刻还是 'running' 的行
+ * 必然是上次崩溃的残留，安全地重置回 'pending' 让它重新排队。
+ */
+async function recoverOrphanedResumes(): Promise<void> {
+  try {
+    const pool = getPgPool()
+    const r = await pool.query(
+      `UPDATE orch.scheduled_resumes
+          SET status = 'pending'
+        WHERE status = 'running'`,
+    )
+    if (r.rowCount && r.rowCount > 0) {
+      // eslint-disable-next-line no-console
+      console.log(`[resume-scheduler] recovered ${r.rowCount} orphaned 'running' resume(s) → pending`)
+    }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[resume-scheduler] orphan recovery failed:', (err as Error).message)
+  }
+}
+
 /** main.ts 启动期调一次. 默认 60s 一轮. */
 export function startResumeScheduler(intervalMs: number = 60_000): void {
   if (_interval) return
+  // 先回收上次崩溃残留的 'running' 行，再开始轮询。
+  void recoverOrphanedResumes()
   _interval = setInterval(() => {
     tickOnce().catch(() => undefined)
   }, intervalMs)

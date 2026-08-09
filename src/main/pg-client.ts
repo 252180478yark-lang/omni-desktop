@@ -1,4 +1,11 @@
-import { Pool, type PoolClient } from 'pg'
+import { Pool, types, type PoolClient } from 'pg'
+
+// 【日期偏一天修复 · 2026-06-11 数据准确性审计】
+// node-postgres 默认把 DATE (OID 1082) 解析成「本地时区午夜的 Date 对象」, 下游再经
+// getUTC*/toISOString 取日期时在 UTC+8 全部早一天 (2026-06-09 显示成 06-08)。
+// 这里让 DATE 列直接以 'YYYY-MM-DD' 字符串出库 (不做任何时区换算)。
+// 注意: timestamptz (created_at 等, OID 1184) 不受影响, 仍是 Date 对象。
+types.setTypeParser(1082, (v) => v)
 
 let _pool: Pool | null = null
 
